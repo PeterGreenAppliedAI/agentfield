@@ -1,3 +1,4 @@
+import { getGlobalApiKey } from "@/services/api";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from 'react-router';
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -150,7 +151,7 @@ const serverUrl =
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    headers: { "Content-Type": "application/json", ...(getGlobalApiKey() ? { "X-API-Key": getGlobalApiKey() as string } : {}), ...(init?.headers || {}) },
   });
   if (!res.ok) {
     const text = await res.text();
@@ -246,7 +247,7 @@ export function IntegrationsPage() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-hidden">
+    <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto">
       <PageHeader
         title="Integrations"
         description="Connect external services, schedules, and webhooks to your reasoners."

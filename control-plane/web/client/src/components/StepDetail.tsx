@@ -1,3 +1,4 @@
+import { getGlobalApiKey } from "@/services/api";
 import { useState, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from 'react-router';
@@ -245,20 +246,18 @@ export function StepDetail({ executionId }: { executionId: string }) {
       if (!execution?.approval_request_id || approvalBusy) return;
       setApprovalBusy(true);
       try {
-        const res = await fetch("/api/v1/webhooks/approval-response", {
+        const res = await fetch(`/api/v1/executions/${encodeURIComponent(executionId)}/approval-response`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-API-Key": localStorage.getItem("agentfield_api_key") ?? "",
+            ...(getGlobalApiKey() ? { "X-API-Key": getGlobalApiKey() as string } : {}),
           },
-          body: JSON.stringify({
-            requestId: execution.approval_request_id,
-            decision,
-          }),
+          body: JSON.stringify({ decision }),
         });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           console.error("Approval failed:", body);
+          window.alert(`Approval failed (HTTP ${res.status}): ${body?.message || body?.error || "see the console"}`);
         }
         void queryClient.invalidateQueries({ queryKey: ["step-detail", executionId] });
         void queryClient.invalidateQueries({ queryKey: ["run-dag"] });

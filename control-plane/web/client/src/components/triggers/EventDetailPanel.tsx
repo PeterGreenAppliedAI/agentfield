@@ -1,5 +1,6 @@
 "use client";
 
+import { getGlobalApiKey } from "@/services/api";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -28,7 +29,7 @@ export function EventDetailPanel({
         `/api/v1/triggers/${triggerID}/events/${event.id}/replay`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...(getGlobalApiKey() ? { "X-API-Key": getGlobalApiKey() as string } : {}) },
         }
       );
       if (response.ok) {
