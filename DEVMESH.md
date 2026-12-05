@@ -8,7 +8,9 @@ are ours, made in 2026.
 
 | File | Change |
 |---|---|
-| `control-plane/web/client/src/components/StepDetail.tsx` | The step view's Approve/Reject call the approval route the control plane serves, with the API key |
+| `control-plane/web/client/src/components/StepDetail.tsx` | The step view's Approve/Reject call the approval route the control plane serves, with the API key. A pending approval shows its question and text (Markdown), a box for the person's words, and Request changes; the words go with the decision as its reason |
+| `control-plane/web/client/src/components/ui/SafeMarkdown.tsx` | Images stay blocked except from hosts the caller names (https only, no referrer); the approval view names `raw.githubusercontent.com`, where the factory publishes design screenshots |
+| `control-plane/web/client/src/test/components/StepDetail.test.tsx` | Tests for the above; the approval test uses the served route and the API key setting |
 | `control-plane/web/client/src/components/execution/ExecutionRetryPanel.tsx` | Sends the API key when the control plane requires one |
 | `control-plane/web/client/src/components/triggers/EventDetailPanel.tsx` | Sends the API key |
 | `control-plane/web/client/src/components/triggers/NewTriggerDialog.tsx` | Sends the API key |

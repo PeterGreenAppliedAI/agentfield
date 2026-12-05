@@ -7,12 +7,14 @@ import { StepDetail } from "@/components/StepDetail";
 
 const state = vi.hoisted(() => ({
   useStepDetail: vi.fn(),
+  useQuery: vi.fn(),
   invalidateQueries: vi.fn(),
   retryExecutionWebhook: vi.fn(),
   clipboardWriteText: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-query", () => ({
+  useQuery: (opts: unknown) => state.useQuery(opts),
   useQueryClient: () => ({
     invalidateQueries: state.invalidateQueries,
   }),
@@ -28,6 +30,10 @@ vi.mock("react-router", () => ({
       {children}
     </a>
   ),
+}));
+
+vi.mock("@/services/api", () => ({
+  getGlobalApiKey: () => "api-key",
 }));
 
 vi.mock("@/hooks/queries", () => ({
@@ -196,6 +202,7 @@ function buildExecution(overrides: Record<string, unknown> = {}) {
 
 describe("StepDetail", () => {
   beforeEach(() => {
+    state.useQuery.mockReturnValue({ data: undefined, isError: false });
     state.useStepDetail.mockReset();
     state.invalidateQueries.mockReset();
     state.retryExecutionWebhook.mockReset();
@@ -363,7 +370,7 @@ describe("StepDetail", () => {
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
-        "/api/v1/webhooks/approval-response",
+        "/api/v1/executions/exec-1/approval-response",
         expect.objectContaining({
           method: "POST",
           headers: expect.objectContaining({
@@ -377,7 +384,6 @@ describe("StepDetail", () => {
     expect(fetchMock.mock.calls[0]?.[1]).toEqual(
       expect.objectContaining({
         body: JSON.stringify({
-          requestId: "approval-1",
           decision: "approved",
         }),
       })
@@ -390,6 +396,42 @@ describe("StepDetail", () => {
       expect(state.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["run-dag"] });
       expect(state.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["executions"] });
     });
+  });
+
+  it("shows what the approval asks, with screenshots only from the repository file host", () => {
+    state.useStepDetail.mockReturnValue({ data: buildExecution(), isLoading: false });
+    state.useQuery.mockReturnValue({
+      data: {
+        question: "Which design direction?",
+        body: "**Option A**\n\n![Option A home](https://raw.githubusercontent.com/o/r/design/a.png)\n\n![tracker](https://evil.example/t.png)",
+      },
+      isError: false,
+    });
+    render(<StepDetail executionId="exec-1" />);
+    expect(screen.getByText("Which design direction?")).toBeInTheDocument();
+    expect(screen.getByText("Option A")).toBeInTheDocument();
+    const img = screen.getByRole("img", { name: "Option A home" });
+    expect(img).toHaveAttribute("src", "https://raw.githubusercontent.com/o/r/design/a.png");
+    expect(img).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(screen.queryByRole("img", { name: "tracker" })).not.toBeInTheDocument();
+    expect(screen.getByText("tracker")).toBeInTheDocument();
+  });
+
+  it("sends the owner's words with Request changes, which needs them", async () => {
+    const user = userEvent.setup();
+    state.useStepDetail.mockReturnValue({ data: buildExecution(), isLoading: false });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<StepDetail executionId="exec-1" />);
+    const change = screen.getByRole("button", { name: "Request changes" });
+    expect(change).toBeDisabled();
+    await user.type(screen.getByLabelText(/Your opinion/), "B, but less blue");
+    expect(change).toBeEnabled();
+    await user.click(change);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    expect(fetchMock.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ body: JSON.stringify({ decision: "request_changes", reason: "B, but less blue" }) })
+    );
   });
 
   it("shows the error panel instead of output when execution failed", () => {

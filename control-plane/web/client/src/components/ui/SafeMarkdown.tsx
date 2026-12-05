@@ -59,8 +59,17 @@ class MarkdownBoundary extends Component<MarkdownBoundaryProps, MarkdownBoundary
   }
 }
 
-/** Untrusted markdown: raw HTML stays visible text and images never load. */
-export function SafeMarkdown({ content, className }: { content: string; className?: string }) {
+/** An image URL on one of the allowed hosts (https only), else null. DevMesh: an approval card's screenshots. */
+function allowedImageUrl(src: string | undefined, hosts: readonly string[]): string | null {
+  const safe = safeExternalUrl(src);
+  if (!safe || hosts.length === 0) return null;
+  const u = new URL(safe);
+  return u.protocol === "https:" && hosts.includes(u.hostname) ? u.href : null;
+}
+
+/** Untrusted markdown: raw HTML stays visible text and images never load, except from imageHosts (DevMesh: an
+ * approval card's screenshots on the repository's file host). */
+export function SafeMarkdown({ content, className, imageHosts = [] }: { content: string; className?: string; imageHosts?: readonly string[] }) {
   return (
     <div className={cn("prose prose-sm max-w-none text-foreground", className)}>
       <MarkdownBoundary content={content}>
@@ -73,7 +82,14 @@ export function SafeMarkdown({ content, className }: { content: string; classNam
                 {children}
               </a>
             ) : <>{children}</>,
-            img: ({ alt }) => <>{alt}</>,
+            img: ({ src, alt }) => {
+              const url = allowedImageUrl(typeof src === "string" ? src : undefined, imageHosts);
+              return url ? (
+                <a href={url} target="_blank" rel="noopener noreferrer" title="Open full size">
+                  <img src={url} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" className="max-w-full h-auto rounded border border-border my-2" />
+                </a>
+              ) : <>{alt}</>;
+            },
             h1: ({ children }) => <h1 className="text-xl font-semibold mb-3">{children}</h1>,
             h2: ({ children }) => <h2 className="text-base font-semibold mb-2">{children}</h2>,
             p: ({ children }) => <p className="mt-2">{children}</p>,

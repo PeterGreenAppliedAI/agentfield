@@ -1,6 +1,7 @@
 import { getGlobalApiKey } from "@/services/api";
 import { useState, useCallback } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { SafeMarkdown } from "@/components/ui/SafeMarkdown";
 import { Link } from 'react-router';
 import { useStepDetail } from "@/hooks/queries";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -236,13 +237,40 @@ function externalFromPayload(payload: unknown): WorkflowDAGExternal | null {
   return annotation;
 }
 
+// DevMesh: what the request asks (question and card text), so the owner reads it and answers here
+interface ApprovalRequestView {
+  kind?: string;
+  question?: string;
+  body?: string;
+  feedback?: string;
+}
+
+// Screenshots in an approval card load only from the repository file host the factory publishes them to.
+const APPROVAL_IMAGE_HOSTS = ["raw.githubusercontent.com"] as const;
+
+function apiKeyHeaders(): Record<string, string> {
+  const key = getGlobalApiKey();
+  return key ? { "X-API-Key": key } : {};
+}
+
 export function StepDetail({ executionId }: { executionId: string }) {
   const { data: execution, isLoading } = useStepDetail(executionId);
   const queryClient = useQueryClient();
   const [approvalBusy, setApprovalBusy] = useState(false);
+  const [approvalWords, setApprovalWords] = useState("");
+  const approvalRequestId = execution?.approval_request_id;
+  const { data: approvalRequest, isError: approvalRequestFailed } = useQuery<ApprovalRequestView>({
+    queryKey: ["approval-request", executionId, approvalRequestId, execution?.approval_status],
+    enabled: Boolean(approvalRequestId),
+    queryFn: async () => {
+      const res = await fetch(`/api/v1/executions/${encodeURIComponent(executionId)}/approval-status`, { headers: apiKeyHeaders() });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+  });
 
   const handleApproval = useCallback(
-    async (decision: "approved" | "rejected") => {
+    async (decision: "approved" | "rejected" | "request_changes") => {
       if (!execution?.approval_request_id || approvalBusy) return;
       setApprovalBusy(true);
       try {
@@ -250,14 +278,17 @@ export function StepDetail({ executionId }: { executionId: string }) {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            ...(getGlobalApiKey() ? { "X-API-Key": getGlobalApiKey() as string } : {}),
+            ...apiKeyHeaders(),
           },
-          body: JSON.stringify({ decision }),
+          // the owner's words go with the decision as its reason; the agent reads them as the feedback
+          body: JSON.stringify(approvalWords.trim() ? { decision, reason: approvalWords.trim() } : { decision }),
         });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           console.error("Approval failed:", body);
           window.alert(`Approval failed (HTTP ${res.status}): ${body?.message || body?.error || "see the console"}`);
+        } else {
+          setApprovalWords("");
         }
         void queryClient.invalidateQueries({ queryKey: ["step-detail", executionId] });
         void queryClient.invalidateQueries({ queryKey: ["run-dag"] });
@@ -266,7 +297,7 @@ export function StepDetail({ executionId }: { executionId: string }) {
         setApprovalBusy(false);
       }
     },
-    [execution?.approval_request_id, executionId, queryClient, approvalBusy],
+    [execution?.approval_request_id, executionId, queryClient, approvalBusy, approvalWords],
   );
 
   if (isLoading) {
@@ -729,26 +760,66 @@ export function StepDetail({ executionId }: { executionId: string }) {
                   {new Date(execution.approval_requested_at).toLocaleString()}
                 </p>
               )}
+              {approvalRequest?.question && (
+                <p className="text-sm font-medium text-foreground mt-1">{approvalRequest.question}</p>
+              )}
+              {approvalRequest?.body && (
+                <div className="rounded-md border border-border bg-background p-3">
+                  <SafeMarkdown content={approvalRequest.body} imageHosts={APPROVAL_IMAGE_HOSTS} />
+                </div>
+              )}
+              {approvalRequestFailed && (
+                <p className="text-micro-plus text-muted-foreground">The request's text could not be loaded.</p>
+              )}
+              {approvalRequest?.feedback && execution.approval_status !== "pending" && (
+                <div className="text-micro-plus text-muted-foreground">
+                  Your words:
+                  <p className="whitespace-pre-wrap text-foreground text-sm mt-1">{approvalRequest.feedback}</p>
+                </div>
+              )}
               {execution.approval_request_id &&
                 execution.approval_status === "pending" && (
-                  <div className="flex gap-2 mt-1">
-                    <Button
-                      size="sm"
-                      className="h-7 text-xs"
-                      disabled={approvalBusy}
-                      onClick={() => handleApproval("approved")}
-                    >
-                      {approvalBusy ? "Sending…" : "Approve"}
-                    </Button>
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      className="h-7 text-xs"
-                      disabled={approvalBusy}
-                      onClick={() => handleApproval("rejected")}
-                    >
-                      {approvalBusy ? "Sending…" : "Reject"}
-                    </Button>
+                  <div className="flex flex-col gap-2 mt-1">
+                    <label htmlFor={`approval-words-${executionId}`} className="text-micro-plus text-muted-foreground">
+                      Your opinion (sent with your answer; needed for Request changes)
+                    </label>
+                    <textarea
+                      id={`approval-words-${executionId}`}
+                      value={approvalWords}
+                      onChange={(e) => setApprovalWords(e.target.value)}
+                      rows={4}
+                      placeholder="e.g. B, but with A's sidebar and less blue"
+                      className="w-full rounded-md border border-border bg-background p-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        className="h-7 text-xs"
+                        disabled={approvalBusy}
+                        onClick={() => handleApproval("approved")}
+                      >
+                        {approvalBusy ? "Sending…" : "Approve"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs"
+                        disabled={approvalBusy || !approvalWords.trim()}
+                        title={approvalWords.trim() ? undefined : "Write what to change first"}
+                        onClick={() => handleApproval("request_changes")}
+                      >
+                        {approvalBusy ? "Sending…" : "Request changes"}
+                      </Button>
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        className="h-7 text-xs"
+                        disabled={approvalBusy}
+                        onClick={() => handleApproval("rejected")}
+                      >
+                        {approvalBusy ? "Sending…" : "Reject"}
+                      </Button>
+                    </div>
                   </div>
                 )}
             </CardContent>
