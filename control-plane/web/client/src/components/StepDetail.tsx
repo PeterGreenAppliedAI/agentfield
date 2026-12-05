@@ -250,6 +250,12 @@ interface ApprovalRequestView {
 // Screenshots in an approval card load only from the repository file host the factory publishes them to.
 const APPROVAL_IMAGE_HOSTS = ["raw.githubusercontent.com"] as const;
 
+// The control plane applies an answer while the step waits, or after it timed out with the approval still pending
+// (webhook_approval.go); any other answer is ignored, so none is offered.
+function answerable(status?: string): boolean {
+  return status === "waiting" || status === "timeout";
+}
+
 function apiKeyHeaders(): Record<string, string> {
   const key = getGlobalApiKey();
   return key ? { "X-API-Key": key } : {};
@@ -851,10 +857,10 @@ export function StepDetail({ executionId }: { executionId: string }) {
                   key={`${executionId}:${execution.approval_request_id}`}
                   executionId={executionId}
                   requestId={execution.approval_request_id}
-                  pending={execution.approval_status === "pending" && execution.status === "waiting"}
+                  pending={execution.approval_status === "pending" && answerable(execution.status)}
                 />
               )}
-              {execution.approval_status === "pending" && execution.status !== "waiting" && (
+              {execution.approval_status === "pending" && !answerable(execution.status) && (
                 <p className="text-micro-plus text-muted-foreground">
                   This request can no longer be answered here: its run is no longer waiting ({execution.status}). A restarted run
                   asks again with a new request.

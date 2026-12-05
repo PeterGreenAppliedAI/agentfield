@@ -466,6 +466,13 @@ describe("StepDetail", () => {
     expect(screen.getByText(/can no longer be answered here/)).toBeInTheDocument();
   });
 
+  it("still offers an answer on a timed-out step whose approval is pending", () => {
+    state.useStepDetail.mockReturnValue({ data: buildExecution({ status: "timeout" }), isLoading: false });
+    state.useQuery.mockReturnValue({ data: PENDING, isError: false, isLoading: false, refetch: vi.fn() });
+    render(<StepDetail executionId="exec-1" />);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+  });
+
   it("never sends an answer to a request that replaced the one on screen", async () => {
     const user = userEvent.setup();
     state.useStepDetail.mockReturnValue({ data: buildExecution(), isLoading: false });
