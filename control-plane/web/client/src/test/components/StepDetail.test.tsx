@@ -192,6 +192,7 @@ function buildExecution(overrides: Record<string, unknown> = {}) {
         created_at: "2026-04-08T00:00:00Z",
       },
     ],
+    status: "waiting", // a pending approval's step waits for the answer
     approval_request_id: "approval-1",
     approval_status: "pending",
     approval_requested_at: "2026-04-08T00:00:00Z",
@@ -455,6 +456,14 @@ describe("StepDetail", () => {
     render(<StepDetail executionId="exec-1" />);
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
     expect(screen.getByText(/came without its text/)).toBeInTheDocument();
+  });
+
+  it("offers no answer on a request whose run is no longer waiting", () => {
+    state.useStepDetail.mockReturnValue({ data: buildExecution({ status: "failed" }), isLoading: false });
+    state.useQuery.mockReturnValue({ data: PENDING, isError: false, isLoading: false, refetch: vi.fn() });
+    render(<StepDetail executionId="exec-1" />);
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    expect(screen.getByText(/can no longer be answered here/)).toBeInTheDocument();
   });
 
   it("never sends an answer to a request that replaced the one on screen", async () => {

@@ -851,8 +851,14 @@ export function StepDetail({ executionId }: { executionId: string }) {
                   key={`${executionId}:${execution.approval_request_id}`}
                   executionId={executionId}
                   requestId={execution.approval_request_id}
-                  pending={execution.approval_status === "pending"}
+                  pending={execution.approval_status === "pending" && execution.status === "waiting"}
                 />
+              )}
+              {execution.approval_status === "pending" && execution.status !== "waiting" && (
+                <p className="text-micro-plus text-muted-foreground">
+                  This request can no longer be answered here: its run is no longer waiting ({execution.status}). A restarted run
+                  asks again with a new request.
+                </p>
               )}
             </CardContent>
           </Card>
