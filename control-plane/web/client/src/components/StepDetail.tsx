@@ -239,6 +239,8 @@ function externalFromPayload(payload: unknown): WorkflowDAGExternal | null {
 
 // DevMesh: what the request asks (question and card text), so the owner reads it and answers here
 interface ApprovalRequestView {
+  status?: string;
+  approval_request_id?: string;
   kind?: string;
   question?: string;
   body?: string;
@@ -253,52 +255,126 @@ function apiKeyHeaders(): Record<string, string> {
   return key ? { "X-API-Key": key } : {};
 }
 
-export function StepDetail({ executionId }: { executionId: string }) {
-  const { data: execution, isLoading } = useStepDetail(executionId);
-  const queryClient = useQueryClient();
-  const [approvalBusy, setApprovalBusy] = useState(false);
-  const [approvalWords, setApprovalWords] = useState("");
-  const approvalRequestId = execution?.approval_request_id;
-  const { data: approvalRequest, isError: approvalRequestFailed } = useQuery<ApprovalRequestView>({
-    queryKey: ["approval-request", executionId, approvalRequestId, execution?.approval_status],
-    enabled: Boolean(approvalRequestId),
-    queryFn: async () => {
-      const res = await fetch(`/api/v1/executions/${encodeURIComponent(executionId)}/approval-status`, { headers: apiKeyHeaders() });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.json();
-    },
-  });
+async function fetchApprovalRequest(executionId: string): Promise<ApprovalRequestView> {
+  const res = await fetch(`/api/v1/executions/${encodeURIComponent(executionId)}/approval-status`, { headers: apiKeyHeaders() });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
 
-  const handleApproval = useCallback(
+/** One approval request: its text, the owner's words and the decision. Keyed by the request, so words typed for one
+ * request never reach another; a decision is possible only once the request's text is shown and still pending. */
+function ApprovalRequestForm({ executionId, requestId, pending }: { executionId: string; requestId: string; pending: boolean }) {
+  const queryClient = useQueryClient();
+  const [words, setWords] = useState("");
+  const [busy, setBusy] = useState(false);
+  const { data: request, isError, isLoading, refetch } = useQuery<ApprovalRequestView>({
+    queryKey: ["approval-request", executionId, requestId, pending],
+    queryFn: () => fetchApprovalRequest(executionId),
+  });
+  const ready = pending && request?.status === "pending" && request?.approval_request_id === requestId;
+
+  const refresh = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: ["step-detail", executionId] });
+    void queryClient.invalidateQueries({ queryKey: ["run-dag"] });
+    void queryClient.invalidateQueries({ queryKey: ["executions"] });
+    void queryClient.invalidateQueries({ queryKey: ["approval-request", executionId] });
+  }, [executionId, queryClient]);
+
+  const decide = useCallback(
     async (decision: "approved" | "rejected" | "request_changes") => {
-      if (!execution?.approval_request_id || approvalBusy) return;
-      setApprovalBusy(true);
+      if (!ready || busy) return;
+      setBusy(true);
       try {
+        // the request on screen must still be the pending one: an answer never lands on a newer request
+        const now = await fetchApprovalRequest(executionId).catch(() => null);
+        if (!now || now.status !== "pending" || now.approval_request_id !== requestId) {
+          window.alert("This request has changed since it was shown. The current one is loading; read it and answer again.");
+          refresh();
+          return;
+        }
+        const reason = words.trim();
         const res = await fetch(`/api/v1/executions/${encodeURIComponent(executionId)}/approval-response`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...apiKeyHeaders(),
-          },
+          headers: { "Content-Type": "application/json", ...apiKeyHeaders() },
           // the owner's words go with the decision as its reason; the agent reads them as the feedback
-          body: JSON.stringify(approvalWords.trim() ? { decision, reason: approvalWords.trim() } : { decision }),
+          body: JSON.stringify(reason ? { decision, reason } : { decision }),
         });
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
           console.error("Approval failed:", body);
           window.alert(`Approval failed (HTTP ${res.status}): ${body?.message || body?.error || "see the console"}`);
-        } else {
-          setApprovalWords("");
         }
-        void queryClient.invalidateQueries({ queryKey: ["step-detail", executionId] });
-        void queryClient.invalidateQueries({ queryKey: ["run-dag"] });
-        void queryClient.invalidateQueries({ queryKey: ["executions"] });
+        refresh();
       } finally {
-        setApprovalBusy(false);
+        setBusy(false);
       }
     },
-    [execution?.approval_request_id, executionId, queryClient, approvalBusy, approvalWords],
+    [ready, busy, executionId, requestId, words, refresh],
   );
+
+  return (
+    <>
+      {request?.question && <p className="text-sm font-medium text-foreground mt-1">{request.question}</p>}
+      {request?.body && (
+        <div className="rounded-md border border-border bg-background p-3">
+          <SafeMarkdown content={request.body} imageHosts={APPROVAL_IMAGE_HOSTS} />
+        </div>
+      )}
+      {isLoading && <p className="text-micro-plus text-muted-foreground">Loading the request…</p>}
+      {isError && (
+        <p className="text-micro-plus text-muted-foreground">
+          The request's text could not be loaded.{" "}
+          <Button variant="outline" size="sm" className="h-6 text-xs ml-1" onClick={() => void refetch()}>
+            Try again
+          </Button>
+        </p>
+      )}
+      {request?.feedback && request.status !== "pending" && (
+        <div className="text-micro-plus text-muted-foreground">
+          Your words:
+          <p className="whitespace-pre-wrap text-foreground text-sm mt-1">{request.feedback}</p>
+        </div>
+      )}
+      {pending && (
+        <div className="flex flex-col gap-2 mt-1">
+          <label htmlFor={`approval-words-${requestId}`} className="text-micro-plus text-muted-foreground">
+            Your opinion (sent with your answer; needed for Request changes)
+          </label>
+          <textarea
+            id={`approval-words-${requestId}`}
+            value={words}
+            onChange={(e) => setWords(e.target.value)}
+            disabled={busy}
+            rows={4}
+            placeholder="e.g. B, but with A's sidebar and less blue"
+            className="w-full rounded-md border border-border bg-background p-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" className="h-7 text-xs" disabled={!ready || busy} onClick={() => void decide("approved")}>
+              {busy ? "Sending…" : "Approve"}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
+              disabled={!ready || busy || !words.trim()}
+              title={words.trim() ? undefined : "Write what to change first"}
+              onClick={() => void decide("request_changes")}
+            >
+              {busy ? "Sending…" : "Request changes"}
+            </Button>
+            <Button variant="destructive" size="sm" className="h-7 text-xs" disabled={!ready || busy} onClick={() => void decide("rejected")}>
+              {busy ? "Sending…" : "Reject"}
+            </Button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function StepDetail({ executionId }: { executionId: string }) {
+  const { data: execution, isLoading } = useStepDetail(executionId);
 
   if (isLoading) {
     return (
@@ -760,68 +836,14 @@ export function StepDetail({ executionId }: { executionId: string }) {
                   {new Date(execution.approval_requested_at).toLocaleString()}
                 </p>
               )}
-              {approvalRequest?.question && (
-                <p className="text-sm font-medium text-foreground mt-1">{approvalRequest.question}</p>
+              {execution.approval_request_id && (
+                <ApprovalRequestForm
+                  key={`${executionId}:${execution.approval_request_id}`}
+                  executionId={executionId}
+                  requestId={execution.approval_request_id}
+                  pending={execution.approval_status === "pending"}
+                />
               )}
-              {approvalRequest?.body && (
-                <div className="rounded-md border border-border bg-background p-3">
-                  <SafeMarkdown content={approvalRequest.body} imageHosts={APPROVAL_IMAGE_HOSTS} />
-                </div>
-              )}
-              {approvalRequestFailed && (
-                <p className="text-micro-plus text-muted-foreground">The request's text could not be loaded.</p>
-              )}
-              {approvalRequest?.feedback && execution.approval_status !== "pending" && (
-                <div className="text-micro-plus text-muted-foreground">
-                  Your words:
-                  <p className="whitespace-pre-wrap text-foreground text-sm mt-1">{approvalRequest.feedback}</p>
-                </div>
-              )}
-              {execution.approval_request_id &&
-                execution.approval_status === "pending" && (
-                  <div className="flex flex-col gap-2 mt-1">
-                    <label htmlFor={`approval-words-${executionId}`} className="text-micro-plus text-muted-foreground">
-                      Your opinion (sent with your answer; needed for Request changes)
-                    </label>
-                    <textarea
-                      id={`approval-words-${executionId}`}
-                      value={approvalWords}
-                      onChange={(e) => setApprovalWords(e.target.value)}
-                      rows={4}
-                      placeholder="e.g. B, but with A's sidebar and less blue"
-                      className="w-full rounded-md border border-border bg-background p-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                    />
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        className="h-7 text-xs"
-                        disabled={approvalBusy}
-                        onClick={() => handleApproval("approved")}
-                      >
-                        {approvalBusy ? "Sending…" : "Approve"}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="h-7 text-xs"
-                        disabled={approvalBusy || !approvalWords.trim()}
-                        title={approvalWords.trim() ? undefined : "Write what to change first"}
-                        onClick={() => handleApproval("request_changes")}
-                      >
-                        {approvalBusy ? "Sending…" : "Request changes"}
-                      </Button>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        className="h-7 text-xs"
-                        disabled={approvalBusy}
-                        onClick={() => handleApproval("rejected")}
-                      >
-                        {approvalBusy ? "Sending…" : "Reject"}
-                      </Button>
-                    </div>
-                  </div>
-                )}
             </CardContent>
           </Card>
         )}

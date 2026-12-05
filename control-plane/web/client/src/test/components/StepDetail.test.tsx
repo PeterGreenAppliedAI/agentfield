@@ -200,9 +200,11 @@ function buildExecution(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const PENDING = { status: "pending", approval_request_id: "approval-1" };
+
 describe("StepDetail", () => {
   beforeEach(() => {
-    state.useQuery.mockReturnValue({ data: undefined, isError: false });
+    state.useQuery.mockReturnValue({ data: undefined, isError: false, isLoading: false, refetch: vi.fn() });
     state.useStepDetail.mockReset();
     state.invalidateQueries.mockReset();
     state.retryExecutionWebhook.mockReset();
@@ -357,10 +359,11 @@ describe("StepDetail", () => {
       data: buildExecution(),
       isLoading: false,
     });
+    state.useQuery.mockReturnValue({ data: PENDING, isError: false, isLoading: false, refetch: vi.fn() });
 
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: vi.fn().mockResolvedValue({}),
+      json: vi.fn().mockResolvedValue(PENDING),
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -381,7 +384,8 @@ describe("StepDetail", () => {
       );
     });
 
-    expect(fetchMock.mock.calls[0]?.[1]).toEqual(
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/executions/exec-1/approval-status");
+    expect(fetchMock.mock.calls[1]?.[1]).toEqual(
       expect.objectContaining({
         body: JSON.stringify({
           decision: "approved",
@@ -402,6 +406,7 @@ describe("StepDetail", () => {
     state.useStepDetail.mockReturnValue({ data: buildExecution(), isLoading: false });
     state.useQuery.mockReturnValue({
       data: {
+        ...PENDING,
         question: "Which design direction?",
         body: "**Option A**\n\n![Option A home](https://raw.githubusercontent.com/o/r/design/a.png)\n\n![tracker](https://evil.example/t.png)",
       },
@@ -420,7 +425,8 @@ describe("StepDetail", () => {
   it("sends the owner's words with Request changes, which needs them", async () => {
     const user = userEvent.setup();
     state.useStepDetail.mockReturnValue({ data: buildExecution(), isLoading: false });
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({}) });
+    state.useQuery.mockReturnValue({ data: PENDING, isError: false, isLoading: false, refetch: vi.fn() });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue(PENDING) });
     vi.stubGlobal("fetch", fetchMock);
     render(<StepDetail executionId="exec-1" />);
     const change = screen.getByRole("button", { name: "Request changes" });
@@ -428,10 +434,54 @@ describe("StepDetail", () => {
     await user.type(screen.getByLabelText(/Your opinion/), "B, but less blue");
     expect(change).toBeEnabled();
     await user.click(change);
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-    expect(fetchMock.mock.calls[0]?.[1]).toEqual(
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(fetchMock.mock.calls[1]?.[1]).toEqual(
       expect.objectContaining({ body: JSON.stringify({ decision: "request_changes", reason: "B, but less blue" }) })
     );
+  });
+
+  it("allows no decision until the request's text has loaded", () => {
+    state.useStepDetail.mockReturnValue({ data: buildExecution(), isLoading: false });
+    state.useQuery.mockReturnValue({ data: undefined, isError: true, isLoading: false, refetch: vi.fn() });
+    render(<StepDetail executionId="exec-1" />);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("never sends an answer to a request that replaced the one on screen", async () => {
+    const user = userEvent.setup();
+    state.useStepDetail.mockReturnValue({ data: buildExecution(), isLoading: false });
+    state.useQuery.mockReturnValue({ data: PENDING, isError: false, isLoading: false, refetch: vi.fn() });
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ status: "pending", approval_request_id: "approval-2" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<StepDetail executionId="exec-1" />);
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(alert).toHaveBeenCalled());
+    expect(fetchMock).toHaveBeenCalledTimes(1); // the check only, no POST
+    alert.mockRestore();
+  });
+
+  it("keeps words with their request and locks the box while sending", async () => {
+    const user = userEvent.setup();
+    state.useStepDetail.mockReturnValue({ data: buildExecution(), isLoading: false });
+    state.useQuery.mockReturnValue({ data: PENDING, isError: false, isLoading: false, refetch: vi.fn() });
+    let release: (v: unknown) => void = () => {};
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: vi.fn().mockResolvedValue(PENDING) })
+      .mockImplementationOnce(() => new Promise((r) => { release = r; }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { rerender } = render(<StepDetail executionId="exec-1" />);
+    await user.type(screen.getByLabelText(/Your opinion/), "words for A");
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.getByLabelText(/Your opinion/)).toBeDisabled());
+    release({ ok: true, json: vi.fn().mockResolvedValue({}) });
+    // a new request on the same step: an empty box
+    state.useStepDetail.mockReturnValue({ data: buildExecution({ approval_request_id: "approval-2" }), isLoading: false });
+    state.useQuery.mockReturnValue({ data: { ...PENDING, approval_request_id: "approval-2" }, isError: false, isLoading: false, refetch: vi.fn() });
+    rerender(<StepDetail executionId="exec-1" />);
+    await waitFor(() => expect(screen.getByLabelText(/Your opinion/)).toHaveValue(""));
   });
 
   it("shows the error panel instead of output when execution failed", () => {

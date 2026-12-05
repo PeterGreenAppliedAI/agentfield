@@ -85,9 +85,7 @@ export function SafeMarkdown({ content, className, imageHosts = [] }: { content:
             img: ({ src, alt }) => {
               const url = allowedImageUrl(typeof src === "string" ? src : undefined, imageHosts);
               return url ? (
-                <a href={url} target="_blank" rel="noopener noreferrer" title="Open full size">
-                  <img src={url} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" className="max-w-full h-auto rounded border border-border my-2" />
-                </a>
+                <img src={url} alt={alt ?? ""} loading="lazy" referrerPolicy="no-referrer" className="max-w-full h-auto rounded border border-border my-2" />
               ) : <>{alt}</>;
             },
             h1: ({ children }) => <h1 className="text-xl font-semibold mb-3">{children}</h1>,
