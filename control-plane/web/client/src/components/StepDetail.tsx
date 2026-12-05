@@ -271,7 +271,9 @@ function ApprovalRequestForm({ executionId, requestId, pending }: { executionId:
     queryKey: ["approval-request", executionId, requestId, pending],
     queryFn: () => fetchApprovalRequest(executionId),
   });
-  const ready = pending && request?.status === "pending" && request?.approval_request_id === requestId;
+  // the owner never decides on a blank card: the request's text must be there too
+  const hasText = Boolean(request?.question?.trim() || request?.body?.trim());
+  const ready = pending && request?.status === "pending" && request?.approval_request_id === requestId && hasText;
 
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ["step-detail", executionId] });
@@ -321,6 +323,14 @@ function ApprovalRequestForm({ executionId, requestId, pending }: { executionId:
         </div>
       )}
       {isLoading && <p className="text-micro-plus text-muted-foreground">Loading the request…</p>}
+      {pending && request && !isError && !hasText && (
+        <p className="text-micro-plus text-muted-foreground">
+          This request came without its text, so it can't be answered here yet.{" "}
+          <Button variant="outline" size="sm" className="h-6 text-xs ml-1" onClick={() => void refetch()}>
+            Try again
+          </Button>
+        </p>
+      )}
       {isError && (
         <p className="text-micro-plus text-muted-foreground">
           The request's text could not be loaded.{" "}

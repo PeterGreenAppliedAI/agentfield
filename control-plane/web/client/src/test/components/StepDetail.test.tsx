@@ -200,7 +200,7 @@ function buildExecution(overrides: Record<string, unknown> = {}) {
   };
 }
 
-const PENDING = { status: "pending", approval_request_id: "approval-1" };
+const PENDING = { status: "pending", approval_request_id: "approval-1", question: "Approve the design?", body: "The design." };
 
 describe("StepDetail", () => {
   beforeEach(() => {
@@ -447,6 +447,14 @@ describe("StepDetail", () => {
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("allows no decision on a request that came without its text", () => {
+    state.useStepDetail.mockReturnValue({ data: buildExecution(), isLoading: false });
+    state.useQuery.mockReturnValue({ data: { status: "pending", approval_request_id: "approval-1" }, isError: false, isLoading: false, refetch: vi.fn() });
+    render(<StepDetail executionId="exec-1" />);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+    expect(screen.getByText(/came without its text/)).toBeInTheDocument();
   });
 
   it("never sends an answer to a request that replaced the one on screen", async () => {
