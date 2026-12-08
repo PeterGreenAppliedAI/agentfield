@@ -3,7 +3,7 @@
 // list and ... kick off the thing. That way we dont have to go to github to start it"; "I want it to be able to sort backlog
 // by repo"). Everything goes through the factory's own reasoners (factory.backlog, factory.triage,
 // factory.start_workstream); the page keeps no state of its own beyond the repository picked.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { ExternalLink, ListOrdered, Loader2, Play, RefreshCw } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
@@ -38,6 +38,7 @@ export type Workstream = {
 };
 
 export type TriageState = {
+  error?: string; // the triage record couldn't be read: whether a triage runs is unknown
   first_approved?: boolean;
   running_since?: string;
   run_id?: string;
@@ -56,26 +57,36 @@ const PICK_KEY = "devmesh.backlog.repo";
 const serverUrl =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace("/api/ui/v1", "") || window.location.origin;
 
-async function execute<T>(target: string, input: Record<string, unknown>, async = false): Promise<T> {
+async function call(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
   const key = getGlobalApiKey();
-  const res = await fetch(`${serverUrl}/api/v1/execute/${async ? "async/" : ""}${target}`, {
-    method: "POST",
+  const res = await fetch(`${serverUrl}${path}`, {
+    ...init,
     headers: { "Content-Type": "application/json", ...(key ? { "X-API-Key": key } : {}) },
-    body: JSON.stringify({ input }),
   });
   const text = await res.text();
-  let body: Record<string, unknown> = {};
+  let body: unknown;
   try {
-    body = text ? JSON.parse(text) : {};
+    body = text ? JSON.parse(text) : undefined;
   } catch {
-    // not JSON: reported below
+    body = undefined;
   }
-  if (!res.ok || body.status === "failed") {
-    const why = (body.error as string) || (body.error_message as string) || text || `HTTP ${res.status}`;
+  const obj = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+  if (!res.ok) {
+    const why = (obj?.error as string) || (obj?.error_message as string) || text || `HTTP ${res.status}`;
     throw new Error(String(why).slice(0, 400));
   }
-  return body as T;
+  // an answer that isn't the platform's JSON (a sign-in page, a proxy) is never read as an empty result (Astra, 8 Dec)
+  if (!obj) throw new Error(`the platform's answer couldn't be read (HTTP ${res.status})`);
+  return obj;
 }
+
+async function execute(target: string, input: Record<string, unknown>, async = false) {
+  const out = await call(`/api/v1/execute/${async ? "async/" : ""}${target}`, { method: "POST", body: JSON.stringify({ input }) });
+  if (out.status === "failed") throw new Error(String(out.error || out.error_message || "the factory reported a failure").slice(0, 400));
+  return out;
+}
+
+const FINISHED = new Set(["succeeded", "failed", "cancelled", "canceled", "timeout", "error"]);
 
 /** Normalises factory.backlog's answer: an older station answered a bare list (or null) per repository. */
 export function normaliseBacklog(result: unknown): Record<string, RepoBacklog> {
@@ -136,14 +147,29 @@ export function BacklogPage() {
   const [error, setError] = useState<string | null>(null);
   const [pick, setPick] = useState<string>(readPick);
   const [busy, setBusy] = useState<string | null>(null); // "triage:<repo>" or "start:<repo>#<n>"
-  const [notice, setNotice] = useState<{ repo: string; text: string; runId?: string } | null>(null);
+  // one notice per repository, so a second repository's never hides the first one's run link (Astra, 8 Dec)
+  const [notices, setNotices] = useState<Record<string, { text: string; runId?: string }>>({});
+  const setNotice = useCallback((repo: string, n: { text: string; runId?: string } | null) => {
+    setNotices((cur) => {
+      const next = { ...cur };
+      if (n) next[repo] = n;
+      else delete next[repo];
+      return next;
+    });
+  }, []);
+  const failedPolls = useRef<Record<string, number>>({});
   const [confirm, setConfirm] = useState<{ repo: string; ws: Workstream; queued: boolean } | null>(null);
+  // a triage this page started, followed until it ends (the factory's own mark can lag behind it)
+  const [pending, setPending] = useState<Record<string, { executionId: string; runId?: string }>>({});
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await execute<{ result: unknown }>("factory.backlog", {});
+      const res = await execute("factory.backlog", {});
+      if (!res.result || typeof res.result !== "object" || Array.isArray(res.result)) throw new Error("the factory's answer carried no backlog");
       setData(normaliseBacklog(res.result));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -155,6 +181,49 @@ export function BacklogPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const repos = Object.keys(pending);
+    if (repos.length === 0) return;
+    const timer = setInterval(() => {
+      for (const repo of repos) {
+        const p = pending[repo];
+        call(`/api/v1/executions/${encodeURIComponent(p.executionId)}`)
+          .then((ex) => {
+            failedPolls.current[p.executionId] = 0;
+            const status = String(ex.status || "");
+            if (!FINISHED.has(status)) return;
+            // a late answer about an older triage never clears a newer one (Astra, 8 Dec)
+            if (pendingRef.current[repo]?.executionId !== p.executionId) return;
+            setPending((cur) => {
+              if (cur[repo]?.executionId !== p.executionId) return cur;
+              const next = { ...cur };
+              delete next[repo];
+              return next;
+            });
+            const result = (ex.result || {}) as { summary?: string; filed?: number };
+            setNotice(
+              repo,
+              status === "succeeded"
+                ? { runId: p.runId, text: `Triage finished: ${result.filed ?? 0} workstream(s) filed. ${result.summary || ""}`.trim() }
+                : { runId: p.runId, text: `Triage ${status}: ${String(ex.error || ex.error_message || "see the run")}`.slice(0, 400) },
+            );
+            void load();
+          })
+          .catch((e) => {
+            // the run's status couldn't be read: said after a minute of failures, still followed
+            const n = (failedPolls.current[p.executionId] = (failedPolls.current[p.executionId] || 0) + 1);
+            if (n === 4) {
+              setNotice(repo, {
+                runId: p.runId,
+                text: `The triage's progress couldn't be checked for a minute (${e instanceof Error ? e.message : String(e)}). Open the run to see it; this page keeps trying.`.slice(0, 400),
+              });
+            }
+          });
+      }
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [pending, load, setNotice]);
 
   const repos = useMemo(() => Object.keys(data || {}).sort(), [data]);
   const shown = pick !== ALL && repos.includes(pick) ? [pick] : repos;
@@ -170,31 +239,39 @@ export function BacklogPage() {
 
   async function triage(repo: string) {
     setBusy(`triage:${repo}`);
-    setNotice(null);
+    setNotice(repo, null);
     try {
-      const res = await execute<{ run_id?: string }>("factory.triage", { repo }, true);
-      setNotice({
-        repo,
-        runId: res.run_id,
+      const res = await execute("factory.triage", { repo }, true);
+      const executionId = typeof res.execution_id === "string" ? res.execution_id : "";
+      if (!executionId) throw new Error("the platform didn't say which run it started");
+      const runId = typeof res.run_id === "string" ? res.run_id : undefined;
+      setPending((cur) => ({ ...cur, [repo]: { executionId, runId } }));
+      setNotice(repo, {
+        runId,
         text: "Triage started. Astra reads the open follow-ups, QA findings and bugs and groups them into workstreams (about 10-20 minutes).",
       });
-      setTimeout(() => void load(), 3000);
     } catch (e) {
-      setNotice({ repo, text: `Triage couldn't start: ${e instanceof Error ? e.message : String(e)}` });
+      setNotice(repo, { text: `Triage couldn't start: ${e instanceof Error ? e.message : String(e)}` });
     } finally {
       setBusy(null);
     }
   }
 
-  async function start(repo: string, ws: Workstream) {
+  async function start(repo: string, ws: Workstream, queued: boolean) {
     setBusy(`start:${repo}#${ws.issue}`);
-    setNotice(null);
+    setNotice(repo, null);
     try {
-      await execute("factory.start_workstream", { repo, issue: ws.issue });
-      setNotice({ repo, text: `Started #${ws.issue}. The factory picks it up within a minute: a design card for you, then its parts in order, then QA.` });
+      const res = await execute("factory.start_workstream", { repo, issue: ws.issue });
+      const started = (res.result as { started?: unknown } | undefined)?.started;
+      if (typeof started !== "number" || started !== ws.issue) throw new Error("the factory didn't confirm it");
+      setNotice(repo, {
+        text: queued
+          ? `Queued #${ws.issue}. It starts by itself when the workstream running in this repository finishes.`
+          : `Started #${ws.issue}. The factory picks it up within a minute: a design card for you, then its parts in order, then QA.`,
+      });
       await load();
     } catch (e) {
-      setNotice({ repo, text: `#${ws.issue} couldn't start: ${e instanceof Error ? e.message : String(e)}` });
+      setNotice(repo, { text: `#${ws.issue} couldn't start: ${e instanceof Error ? e.message : String(e)}` });
     } finally {
       setBusy(null);
     }
@@ -244,7 +321,9 @@ export function BacklogPage() {
       {shown.map((repo) => {
         const b = data?.[repo] || { workstreams: [] };
         const t = b.triage || {};
-        const running = Boolean(t.running_since);
+        const running = Boolean(t.running_since) || Boolean(pending[repo]);
+        const unknown = Boolean(t.error);
+        const notice = notices[repo];
         const started = b.workstreams.filter((w) => w.state === "started");
         return (
           <section key={repo} className="flex flex-col gap-3" aria-label={`Backlog of ${repo}`}>
@@ -257,13 +336,21 @@ export function BacklogPage() {
                   {t.last && !running ? ` · last triage ${lastTriage(t.last)}` : ""}
                 </p>
               </div>
-              <Button size="sm" variant={b.workstreams.length ? "outline" : "default"} disabled={running || busy !== null} onClick={() => void triage(repo)}>
+              <Button size="sm" variant={b.workstreams.length ? "outline" : "default"} disabled={running || unknown || busy !== null} onClick={() => void triage(repo)}>
                 {busy === `triage:${repo}` ? <Loader2 className="animate-spin" /> : <ListOrdered />}
                 {running ? "Triage running" : "Triage"}
               </Button>
             </div>
 
-            {running ? (
+            {unknown ? (
+              <Card className="border-destructive/40 p-3 text-sm">
+                {running
+                  ? `The triage record couldn't be fully read (${t.error}).`
+                  : `Whether a triage is running couldn't be checked (${t.error}), so Triage is off until Refresh can read it.`}
+              </Card>
+            ) : null}
+
+            {running && t.running_since ? (
               <Card className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
                 <span>
                   A triage started {since(t.running_since)}.{" "}
@@ -279,7 +366,7 @@ export function BacklogPage() {
               </Card>
             ) : null}
 
-            {notice && notice.repo === repo ? (
+            {notice ? (
               <Card className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm" role="status">
                 <span>{notice.text}</span>
                 {notice.runId ? (
@@ -342,7 +429,7 @@ export function BacklogPage() {
                             size="sm"
                             disabled={busy !== null}
                             onClick={() => setConfirm({ repo, ws: w, queued })}
-                            aria-label={`Start #${w.issue}`}
+                            aria-label={`${queued ? "Queue" : "Start"} #${w.issue}`}
                           >
                             {busy === `start:${repo}#${w.issue}` ? <Loader2 className="animate-spin" /> : <Play />}
                             {queued ? "Queue" : "Start"}
@@ -377,7 +464,7 @@ export function BacklogPage() {
               onClick={() => {
                 const c = confirm;
                 setConfirm(null);
-                if (c) void start(c.repo, c.ws);
+                if (c) void start(c.repo, c.ws, c.queued);
               }}
             >
               {confirm?.queued ? "Queue it" : "Start it"}

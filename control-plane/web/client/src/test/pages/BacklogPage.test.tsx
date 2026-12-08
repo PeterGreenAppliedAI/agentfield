@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,25 +26,34 @@ function backlog(started = false) {
 type Call = { url: string; body: { input: Record<string, unknown> }; key: string | null };
 let calls: Call[] = [];
 let startedNow = false;
+let triageStatus = "running";
+let triageRecordError = "";
 
 beforeEach(() => {
   calls = [];
   startedNow = false;
+  triageStatus = "running";
+  triageRecordError = "";
   try {
     localStorage.clear();
   } catch {
     // no storage
   }
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
-    const body = JSON.parse(String(init.body));
+    const body = init.body ? JSON.parse(String(init.body)) : { input: {} };
     calls.push({ url, body, key: (init.headers as Record<string, string>)["X-API-Key"] ?? null });
     let out: unknown = {};
-    if (url.endsWith("/api/v1/execute/factory.backlog")) out = { status: "succeeded", result: backlog(startedNow) };
+    if (url.endsWith("/api/v1/execute/factory.backlog")) {
+      const b = backlog(startedNow) as Record<string, { triage: Record<string, unknown> }>;
+      if (triageRecordError) b[REPO].triage = { error: triageRecordError };
+      out = { status: "succeeded", result: b };
+    }
+    if (url.endsWith("/api/v1/executions/exec_new")) out = { status: triageStatus, error: "Astra didn't answer", result: { filed: 0 } };
     if (url.endsWith("/api/v1/execute/factory.start_workstream")) {
       startedNow = true;
-      out = { status: "succeeded", result: { started: 301 } };
+      out = { status: "succeeded", result: { started: body.input.issue } };
     }
-    if (url.endsWith("/api/v1/execute/async/factory.triage")) out = { status: "queued", run_id: "run_new" };
+    if (url.endsWith("/api/v1/execute/async/factory.triage")) out = { status: "queued", run_id: "run_new", execution_id: "exec_new" };
     return new Response(JSON.stringify(out), { status: 200 });
   }));
 });
@@ -99,7 +108,62 @@ describe("BacklogPage", () => {
     const start = calls.find((c) => c.url.endsWith("/factory.start_workstream"));
     expect(start?.body.input).toEqual({ repo: REPO, issue: 301 });
     expect(await screen.findByText("Started")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Start #302" })).toHaveTextContent("Queue");
+    expect(screen.getByRole("button", { name: "Queue #302" })).toHaveTextContent("Queue");
+    await user.click(screen.getByRole("button", { name: "Queue #302" }));
+    await user.click(await screen.findByRole("button", { name: "Queue it" }));
+    expect(await screen.findByText(/Queued #302\. It starts by itself/)).toBeInTheDocument();
+  });
+
+  it("refuses a confirmation that isn't for the issue started, and an array for a backlog", async () => {
+    const user = userEvent.setup();
+    const ok = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) =>
+      url.endsWith("/factory.start_workstream") ? new Response(JSON.stringify({ status: "succeeded", result: { started: true } }), { status: 200 }) : ok(url, init)));
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "Start #301" }));
+    await user.click(await screen.findByRole("button", { name: "Start it" }));
+    expect(await screen.findByText(/#301 couldn't start: the factory didn't confirm it/)).toBeInTheDocument();
+    cleanup();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ status: "succeeded", result: [] }), { status: 200 })));
+    renderPage();
+    expect(await screen.findByText(/the factory's answer carried no backlog/)).toBeInTheDocument();
+  });
+
+  it("never reads an unreadable answer as an empty backlog", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>sign in</html>", { status: 200 })));
+    renderPage();
+    expect(await screen.findByText(/The backlog couldn't be read: the platform's answer couldn't be read/)).toBeInTheDocument();
+    expect(screen.queryByText("The factory lists no repositories.")).not.toBeInTheDocument();
+  });
+
+  it("keeps Triage off while the triage state can't be read", async () => {
+    triageRecordError = "the triage record couldn't be read: timeout";
+    renderPage();
+    const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
+    expect(within(app).getByRole("button", { name: /^Triage$/ })).toBeDisabled();
+    expect(within(app).getByText(/Whether a triage is running couldn't be checked/)).toBeInTheDocument();
+  });
+
+  it("follows a started triage until it ends, and reports a failure", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderPage();
+      const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
+      fireEvent.click(within(app).getByRole("button", { name: /^Triage$/ }));
+      expect(await within(app).findByRole("button", { name: /Triage running/ })).toBeDisabled();
+      await act(async () => {
+        vi.advanceTimersByTime(15000);
+      });
+      expect(within(app).getByRole("button", { name: /Triage running/ })).toBeDisabled(); // still running
+      triageStatus = "failed";
+      await act(async () => {
+        vi.advanceTimersByTime(15000);
+      });
+      expect(await within(app).findByText(/Triage failed: Astra didn't answer/)).toBeInTheDocument();
+      await waitFor(() => expect(within(app).getByRole("button", { name: /^Triage$/ })).toBeEnabled());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("runs triage for one repository and links its run", async () => {
