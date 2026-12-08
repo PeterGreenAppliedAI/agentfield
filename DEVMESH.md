@@ -17,6 +17,9 @@ are ours, made in 2026.
 | `control-plane/web/client/src/components/triggers/TriggerSheet.tsx` | Sends the API key |
 | `control-plane/web/client/src/pages/IntegrationsPage.tsx` | Sends the API key; the page scrolls |
 | `control-plane/web/client/src/pages/TriggersPage.tsx` | Sends the API key; the page scrolls |
+| `control-plane/web/client/src/pages/BacklogPage.tsx` | New: the factory's Backlog page (Build menu). The ranked workstreams per repository (picker, or all grouped), Triage per repository with a link to its run and plan card, and Start (confirmed; Queue when one is running). Calls the factory's reasoners `factory.backlog`, `factory.triage` and `factory.start_workstream` with the API key |
+| `control-plane/web/client/src/test/pages/BacklogPage.test.tsx` | Tests for the above |
+| `control-plane/web/client/src/App.tsx`, `config/navigation.ts`, `components/AppLayout.tsx` | The Backlog route, its Build menu entry and its page title |
 
 Without these, the Integrations and Triggers pages fail whenever `AGENTFIELD_API_KEY` is set, the run page's Approve/Reject
 buttons fail silently, and the Integrations/Triggers pages don't scroll on smaller windows.

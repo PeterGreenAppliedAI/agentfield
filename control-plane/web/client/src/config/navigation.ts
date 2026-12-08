@@ -12,6 +12,7 @@ import {
   Webhook,
   Plug,
   Network,
+  ListOrdered,
   type LucideIcon,
 } from "lucide-react";
 
@@ -50,6 +51,7 @@ export const navigation: NavGroup[] = [
     label: "Build",
     items: [
       { title: "Dashboard", icon: LayoutDashboard, path: "/dashboard" },
+      { title: "Backlog", icon: ListOrdered, path: "/backlog" },
       { title: "Playground", icon: FlaskConical, path: "/playground" },
       { title: "Runs", icon: Play, path: "/runs" },
       { title: "Agent nodes", icon: Server, path: "/agents" },

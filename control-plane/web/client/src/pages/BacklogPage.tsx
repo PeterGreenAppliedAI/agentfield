@@ -1,0 +1,382 @@
+// DevMesh: the factory's backlog. The ranked workstreams triage filed for each repository, a Triage button per repository,
+// and Start on each workstream (the owner, 8 Dec 2026: "we should have a way in the platform to see the newly ranked issues
+// list and ... kick off the thing. That way we dont have to go to github to start it"; "I want it to be able to sort backlog
+// by repo"). Everything goes through the factory's own reasoners (factory.backlog, factory.triage,
+// factory.start_workstream); the page keeps no state of its own beyond the repository picked.
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router";
+import { ExternalLink, ListOrdered, Loader2, Play, RefreshCw } from "lucide-react";
+import { PageHeader } from "@/components/PageHeader";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { getGlobalApiKey } from "@/services/api";
+import { cn } from "@/lib/utils";
+
+export type Workstream = {
+  issue: number;
+  title: string;
+  rank: number;
+  category: string;
+  severity: string;
+  state: string; // waiting, or started (queued or running as a goal)
+  url: string;
+  size?: string;
+  items?: number;
+  why?: string;
+};
+
+export type TriageState = {
+  first_approved?: boolean;
+  running_since?: string;
+  run_id?: string;
+  last?: string;
+};
+
+export type RepoBacklog = {
+  workstreams: Workstream[];
+  triage?: TriageState;
+  error?: string;
+};
+
+const ALL = "__all__";
+const PICK_KEY = "devmesh.backlog.repo";
+
+const serverUrl =
+  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace("/api/ui/v1", "") || window.location.origin;
+
+async function execute<T>(target: string, input: Record<string, unknown>, async = false): Promise<T> {
+  const key = getGlobalApiKey();
+  const res = await fetch(`${serverUrl}/api/v1/execute/${async ? "async/" : ""}${target}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(key ? { "X-API-Key": key } : {}) },
+    body: JSON.stringify({ input }),
+  });
+  const text = await res.text();
+  let body: Record<string, unknown> = {};
+  try {
+    body = text ? JSON.parse(text) : {};
+  } catch {
+    // not JSON: reported below
+  }
+  if (!res.ok || body.status === "failed") {
+    const why = (body.error as string) || (body.error_message as string) || text || `HTTP ${res.status}`;
+    throw new Error(String(why).slice(0, 400));
+  }
+  return body as T;
+}
+
+/** Normalises factory.backlog's answer: an older station answered a bare list (or null) per repository. */
+export function normaliseBacklog(result: unknown): Record<string, RepoBacklog> {
+  const out: Record<string, RepoBacklog> = {};
+  if (!result || typeof result !== "object") return out;
+  for (const [repo, value] of Object.entries(result as Record<string, unknown>)) {
+    if (Array.isArray(value)) out[repo] = { workstreams: value as Workstream[] };
+    else if (value && typeof value === "object") {
+      const v = value as RepoBacklog;
+      out[repo] = { ...v, workstreams: Array.isArray(v.workstreams) ? v.workstreams : [] };
+    } else out[repo] = { workstreams: [] };
+  }
+  return out;
+}
+
+const SEVERITY_TONE: Record<string, string> = {
+  critical: "border-red-500/40 bg-red-500/15 text-red-600 dark:text-red-400",
+  high: "border-orange-500/40 bg-orange-500/15 text-orange-600 dark:text-orange-400",
+  medium: "border-yellow-500/40 bg-yellow-500/15 text-yellow-700 dark:text-yellow-400",
+  low: "border-border bg-muted text-muted-foreground",
+};
+
+const CATEGORY_NAME: Record<string, string> = {
+  security: "Security",
+  function: "Function",
+  presentation: "Presentation",
+  "code-health": "Code health",
+};
+
+function readPick(): string {
+  try {
+    return localStorage.getItem(PICK_KEY) || ALL;
+  } catch {
+    return ALL;
+  }
+}
+
+function since(iso?: string): string {
+  if (!iso) return "";
+  const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  const h = Math.floor(mins / 60);
+  return h < 24 ? `${h} h ago` : `${Math.floor(h / 24)} d ago`;
+}
+
+export function BacklogPage() {
+  const [data, setData] = useState<Record<string, RepoBacklog> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [pick, setPick] = useState<string>(readPick);
+  const [busy, setBusy] = useState<string | null>(null); // "triage:<repo>" or "start:<repo>#<n>"
+  const [notice, setNotice] = useState<{ repo: string; text: string; runId?: string } | null>(null);
+  const [confirm, setConfirm] = useState<{ repo: string; ws: Workstream; queued: boolean } | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await execute<{ result: unknown }>("factory.backlog", {});
+      setData(normaliseBacklog(res.result));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const repos = useMemo(() => Object.keys(data || {}).sort(), [data]);
+  const shown = pick !== ALL && repos.includes(pick) ? [pick] : repos;
+
+  function choose(value: string) {
+    setPick(value);
+    try {
+      localStorage.setItem(PICK_KEY, value);
+    } catch {
+      // a private window: the pick just isn't remembered
+    }
+  }
+
+  async function triage(repo: string) {
+    setBusy(`triage:${repo}`);
+    setNotice(null);
+    try {
+      const res = await execute<{ run_id?: string }>("factory.triage", { repo }, true);
+      setNotice({
+        repo,
+        runId: res.run_id,
+        text: "Triage started. Astra reads the open follow-ups, QA findings and bugs and groups them into workstreams (about 10-20 minutes).",
+      });
+      setTimeout(() => void load(), 3000);
+    } catch (e) {
+      setNotice({ repo, text: `Triage couldn't start: ${e instanceof Error ? e.message : String(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function start(repo: string, ws: Workstream) {
+    setBusy(`start:${repo}#${ws.issue}`);
+    setNotice(null);
+    try {
+      await execute("factory.start_workstream", { repo, issue: ws.issue });
+      setNotice({ repo, text: `Started #${ws.issue}. The factory picks it up within a minute: a design card for you, then its parts in order, then QA.` });
+      await load();
+    } catch (e) {
+      setNotice({ repo, text: `#${ws.issue} couldn't start: ${e instanceof Error ? e.message : String(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto">
+      <PageHeader
+        title="Backlog"
+        description="The factory's ranked workstreams for each repository. Start one and it runs as a goal: a design card for you, its parts in order, then a final QA. One workstream per repository runs at a time; the others wait their turn."
+        actions={[{ label: "Refresh", onClick: () => void load(), variant: "outline", disabled: loading }]}
+      />
+
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-sm text-muted-foreground">Repository</span>
+        <Select value={pick !== ALL && repos.includes(pick) ? pick : ALL} onValueChange={choose}>
+          <SelectTrigger className="h-8 w-[min(100%,22rem)]">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All repositories</SelectItem>
+            {repos.map((r) => (
+              <SelectItem key={r} value={r}>
+                {r}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {loading ? <Loader2 className="size-4 animate-spin text-muted-foreground" aria-label="Loading" /> : null}
+      </div>
+
+      {error ? (
+        <Card className="border-destructive/40 p-4 text-sm">
+          The backlog couldn't be read: {error}
+          <div className="mt-3">
+            <Button size="sm" variant="outline" onClick={() => void load()}>
+              <RefreshCw /> Try again
+            </Button>
+          </div>
+        </Card>
+      ) : null}
+
+      {!error && !loading && repos.length === 0 ? (
+        <Card className="p-6 text-sm text-muted-foreground">The factory lists no repositories.</Card>
+      ) : null}
+
+      {shown.map((repo) => {
+        const b = data?.[repo] || { workstreams: [] };
+        const t = b.triage || {};
+        const running = Boolean(t.running_since);
+        const started = b.workstreams.filter((w) => w.state === "started");
+        return (
+          <section key={repo} className="flex flex-col gap-3" aria-label={`Backlog of ${repo}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="truncate text-base font-semibold">{repo}</h2>
+                <p className="text-xs text-muted-foreground">
+                  {b.workstreams.length} workstream{b.workstreams.length === 1 ? "" : "s"}
+                  {started.length ? ` · ${started.map((w) => `#${w.issue}`).join(", ")} started` : ""}
+                  {t.last && !running ? ` · last triage: ${t.last}` : ""}
+                </p>
+              </div>
+              <Button size="sm" variant={b.workstreams.length ? "outline" : "default"} disabled={running || busy !== null} onClick={() => void triage(repo)}>
+                {busy === `triage:${repo}` ? <Loader2 className="animate-spin" /> : <ListOrdered />}
+                {running ? "Triage running" : "Triage"}
+              </Button>
+            </div>
+
+            {running ? (
+              <Card className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+                <span>
+                  A triage started {since(t.running_since)}.{" "}
+                  {t.first_approved
+                    ? "It files its workstreams here when it finishes."
+                    : "This is the first triage, so it waits for you to approve its plan."}
+                </span>
+                {t.run_id ? (
+                  <Link className="text-primary underline-offset-4 hover:underline" to={`/runs/${t.run_id}`}>
+                    {t.first_approved ? "Open the run" : "Open the plan card"}
+                  </Link>
+                ) : null}
+              </Card>
+            ) : null}
+
+            {notice && notice.repo === repo ? (
+              <Card className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm" role="status">
+                <span>{notice.text}</span>
+                {notice.runId ? (
+                  <Link className="text-primary underline-offset-4 hover:underline" to={`/runs/${notice.runId}`}>
+                    Open the run
+                  </Link>
+                ) : null}
+              </Card>
+            ) : null}
+
+            {b.error ? <Card className="border-destructive/40 p-3 text-sm">GitHub couldn't be read for {repo}: {b.error}</Card> : null}
+
+            {!b.error && b.workstreams.length === 0 && !running ? (
+              <Card className="p-4 text-sm text-muted-foreground">
+                No workstreams yet. Triage groups the open follow-ups, QA findings and bugs into ranked workstreams, each one
+                outcome with a start and an end.
+              </Card>
+            ) : null}
+
+            {b.workstreams.length > 0 ? (
+              <Card className="divide-y divide-border p-0">
+                {b.workstreams.map((w, k) => {
+                  const isStarted = w.state === "started";
+                  const queued = !isStarted && started.length > 0;
+                  return (
+                    <div key={w.issue} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:gap-4">
+                      <div className="w-8 shrink-0 font-mono text-sm tabular-nums text-muted-foreground">{w.rank < 99999 ? w.rank : k + 1}</div>
+                      <div className="min-w-0 flex-1">
+                        <a
+                          href={w.url}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="inline-flex max-w-full items-center gap-1 font-medium hover:underline"
+                        >
+                          <span className="truncate">{w.title}</span>
+                          <span className="shrink-0 text-muted-foreground">#{w.issue}</span>
+                          <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+                        </a>
+                        {w.why ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{w.why}</p> : null}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {w.category ? <Badge variant="outline">{CATEGORY_NAME[w.category] || w.category}</Badge> : null}
+                          {w.severity ? (
+                            <Badge variant="outline" className={cn("capitalize", SEVERITY_TONE[w.severity])}>
+                              {w.severity}
+                            </Badge>
+                          ) : null}
+                          {w.size ? <Badge variant="secondary">{w.size}</Badge> : null}
+                          {w.items ? (
+                            <span className="text-xs text-muted-foreground">
+                              {w.items} item{w.items === 1 ? "" : "s"}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2 sm:justify-end">
+                        {isStarted ? (
+                          <Badge variant="running">Started</Badge>
+                        ) : (
+                          <Button
+                            size="sm"
+                            disabled={busy !== null}
+                            onClick={() => setConfirm({ repo, ws: w, queued })}
+                            aria-label={`Start #${w.issue}`}
+                          >
+                            {busy === `start:${repo}#${w.issue}` ? <Loader2 className="animate-spin" /> : <Play />}
+                            {queued ? "Queue" : "Start"}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </Card>
+            ) : null}
+          </section>
+        );
+      })}
+
+      <AlertDialog open={confirm !== null} onOpenChange={(open) => (!open ? setConfirm(null) : undefined)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirm?.queued ? "Queue" : "Start"} #{confirm?.ws.issue}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirm?.ws.title}.{" "}
+              {confirm?.queued
+                ? "Another workstream in this repository is running, so this one starts by itself when it finishes."
+                : "The factory runs it as a goal: a design card for you to approve, then its parts in order, then a final QA."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const c = confirm;
+                setConfirm(null);
+                if (c) void start(c.repo, c.ws);
+              }}
+            >
+              {confirm?.queued ? "Queue it" : "Start it"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
