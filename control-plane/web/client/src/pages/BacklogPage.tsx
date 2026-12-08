@@ -34,6 +34,7 @@ export type Workstream = {
   url: string;
   size?: string;
   items?: number;
+  reports?: number; // the items plus their repeats
   why?: string;
 };
 
@@ -52,6 +53,7 @@ export type RepoBacklog = {
 };
 
 const ALL = "__all__";
+const BACKLOG_KEY = "backlog/all"; // the factory's saved copy (AgentField Memory, global)
 const PICK_KEY = "devmesh.backlog.repo";
 
 const serverUrl =
@@ -144,6 +146,7 @@ function since(iso?: string): string {
 export function BacklogPage() {
   const [data, setData] = useState<Record<string, RepoBacklog> | null>(null);
   const [loading, setLoading] = useState(true);
+  const [readAt, setReadAt] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [pick, setPick] = useState<string>(readPick);
   const [busy, setBusy] = useState<string | null>(null); // "triage:<repo>" or "start:<repo>#<n>"
@@ -164,13 +167,35 @@ export function BacklogPage() {
   const pendingRef = useRef(pending);
   pendingRef.current = pending;
 
-  const load = useCallback(async () => {
+  // Opening the page reads the factory's saved copy, so no run is started each time (the owner, 8 Dec); the factory keeps it
+  // current when triage files, a workstream starts or a goal finishes, and every ten minutes. Refresh reads GitHub afresh
+  // (one factory.backlog run), and so does the first visit before any copy exists.
+  const load = useCallback(async (fresh = false) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await execute("factory.backlog", {});
-      if (!res.result || typeof res.result !== "object" || Array.isArray(res.result)) throw new Error("the factory's answer carried no backlog");
-      setData(normaliseBacklog(res.result));
+      let repos: unknown = null;
+      let at = "";
+      if (!fresh) {
+        try {
+          const mem = await call("/api/v1/memory/get", { method: "POST", body: JSON.stringify({ key: BACKLOG_KEY, scope: "global" }) });
+          const d = mem.data as { repos?: unknown; read_at?: unknown } | undefined;
+          if (d && d.repos && typeof d.repos === "object" && !Array.isArray(d.repos)) {
+            repos = d.repos;
+            at = typeof d.read_at === "string" ? d.read_at : "";
+          }
+        } catch {
+          // no copy saved yet (or memory unreadable): the factory is asked below
+        }
+      }
+      if (!repos) {
+        const res = await execute("factory.backlog", {});
+        if (!res.result || typeof res.result !== "object" || Array.isArray(res.result)) throw new Error("the factory's answer carried no backlog");
+        repos = res.result;
+        at = new Date().toISOString();
+      }
+      setData(normaliseBacklog(repos));
+      setReadAt(at);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -282,7 +307,7 @@ export function BacklogPage() {
       <PageHeader
         title="Backlog"
         description="The factory's ranked workstreams for each repository. Start one and it runs as a goal: a design card for you, its parts in order, then a final QA. One workstream per repository runs at a time; the others wait their turn."
-        actions={[{ label: "Refresh", onClick: () => void load(), variant: "outline", disabled: loading }]}
+        actions={[{ label: "Refresh", onClick: () => void load(true), variant: "outline", disabled: loading }]}
       />
 
       <div className="flex flex-wrap items-center gap-3">
@@ -301,13 +326,14 @@ export function BacklogPage() {
           </SelectContent>
         </Select>
         {loading ? <Loader2 className="size-4 animate-spin text-muted-foreground" aria-label="Loading" /> : null}
+        {!loading && readAt ? <span className="text-xs text-muted-foreground">Read from GitHub {since(readAt)}</span> : null}
       </div>
 
       {error ? (
         <Card className="border-destructive/40 p-4 text-sm">
           The backlog couldn't be read: {error}
           <div className="mt-3">
-            <Button size="sm" variant="outline" onClick={() => void load()}>
+            <Button size="sm" variant="outline" onClick={() => void load(true)}>
               <RefreshCw /> Try again
             </Button>
           </div>
@@ -417,6 +443,7 @@ export function BacklogPage() {
                           {w.items ? (
                             <span className="text-xs text-muted-foreground">
                               {w.items} item{w.items === 1 ? "" : "s"}
+                              {w.reports && w.reports > w.items ? ` (${w.reports} reports)` : ""}
                             </span>
                           ) : null}
                         </div>

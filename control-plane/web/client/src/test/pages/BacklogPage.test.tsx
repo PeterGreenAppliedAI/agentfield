@@ -15,7 +15,7 @@ function backlog(started = false) {
     [REPO]: {
       triage: { first_approved: true, last: "2026-12-08T05:00:00Z: 2 of 2 workstreams filed, 0 reranked" },
       workstreams: [
-        { issue: 301, title: "Phone layout works", rank: 1, category: "presentation", severity: "critical", state: started ? "started" : "waiting", url: "https://github.com/o/app/issues/301", size: "small", items: 4, why: "Pages overflow on phones." },
+        { issue: 301, title: "Phone layout works", rank: 1, category: "presentation", severity: "critical", state: started ? "started" : "waiting", url: "https://github.com/o/app/issues/301", size: "small", items: 4, reports: 9, why: "Pages overflow on phones." },
         { issue: 302, title: "Search finds archived records", rank: 2, category: "function", severity: "high", state: "waiting", url: "https://github.com/o/app/issues/302", size: "medium", items: 2 },
       ],
     },
@@ -28,12 +28,14 @@ let calls: Call[] = [];
 let startedNow = false;
 let triageStatus = "running";
 let triageRecordError = "";
+let memorySaved = true;
 
 beforeEach(() => {
   calls = [];
   startedNow = false;
   triageStatus = "running";
   triageRecordError = "";
+  memorySaved = true;
   try {
     localStorage.clear();
   } catch {
@@ -43,11 +45,16 @@ beforeEach(() => {
     const body = init.body ? JSON.parse(String(init.body)) : { input: {} };
     calls.push({ url, body, key: (init.headers as Record<string, string>)["X-API-Key"] ?? null });
     let out: unknown = {};
-    if (url.endsWith("/api/v1/execute/factory.backlog")) {
+    const current = () => {
       const b = backlog(startedNow) as Record<string, { triage: Record<string, unknown> }>;
       if (triageRecordError) b[REPO].triage = { error: triageRecordError };
-      out = { status: "succeeded", result: b };
+      return b;
+    };
+    if (url.endsWith("/api/v1/memory/get")) {
+      if (!memorySaved) return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
+      out = { key: "backlog/all", data: { read_at: new Date(Date.now() - 4 * 60000).toISOString(), repos: current() } };
     }
+    if (url.endsWith("/api/v1/execute/factory.backlog")) out = { status: "succeeded", result: current() };
     if (url.endsWith("/api/v1/executions/exec_new")) out = { status: triageStatus, error: "Astra didn't answer", result: { filed: 0 } };
     if (url.endsWith("/api/v1/execute/factory.start_workstream")) {
       startedNow = true;
@@ -89,10 +96,14 @@ describe("BacklogPage", () => {
     renderPage();
     expect(await screen.findByText("Phone layout works")).toBeInTheDocument();
     expect(calls[0].key).toBe("api-key");
-    expect(calls[0].body.input).toEqual({});
+    // opening the page reads the factory's saved copy: no run is started
+    expect(calls.map((c) => c.url.replace("http://localhost:3000", ""))).toEqual(["/api/v1/memory/get"]);
+    expect(calls[0].body).toEqual({ key: "backlog/all", scope: "global" });
+    expect(screen.getByText("Read from GitHub 4 min ago")).toBeInTheDocument();
     const app = screen.getByRole("region", { name: `Backlog of ${REPO}` });
     expect(within(app).getByText("critical")).toBeInTheDocument();
-    expect(within(app).getByText("4 items")).toBeInTheDocument();
+    expect(within(app).getByText("4 items (9 reports)")).toBeInTheDocument();
+    expect(within(app).getByText("2 items")).toBeInTheDocument();
     const tool = screen.getByRole("region", { name: `Backlog of ${OTHER}` });
     expect(within(tool).getByRole("link", { name: "Open the plan card" })).toHaveAttribute("href", "/runs/run_tri");
     expect(within(tool).getByRole("button", { name: /Triage running/ })).toBeDisabled();
@@ -127,6 +138,17 @@ describe("BacklogPage", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ status: "succeeded", result: [] }), { status: 200 })));
     renderPage();
     expect(await screen.findByText(/the factory's answer carried no backlog/)).toBeInTheDocument();
+  });
+
+  it("asks the factory once when no copy is saved yet, and Refresh reads GitHub afresh", async () => {
+    const user = userEvent.setup();
+    memorySaved = false;
+    renderPage();
+    expect(await screen.findByText("Phone layout works")).toBeInTheDocument();
+    expect(calls.filter((c) => c.url.endsWith("/execute/factory.backlog"))).toHaveLength(1);
+    memorySaved = true;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/execute/factory.backlog"))).toHaveLength(2));
   });
 
   it("never reads an unreadable answer as an empty backlog", async () => {
