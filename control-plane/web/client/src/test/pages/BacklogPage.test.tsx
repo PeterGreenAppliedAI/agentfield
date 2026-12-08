@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/services/api", () => ({ getGlobalApiKey: () => "api-key" }));
 
-import { BacklogPage, normaliseBacklog } from "@/pages/BacklogPage";
+import { BacklogPage, lastTriage, normaliseBacklog } from "@/pages/BacklogPage";
 
 const REPO = "o/app";
 const OTHER = "o/tool";
@@ -68,6 +68,12 @@ describe("BacklogPage", () => {
     expect(n.a.workstreams).toEqual([]);
     expect(n.b.workstreams).toHaveLength(1);
     expect(n.c).toMatchObject({ workstreams: [], error: "x" });
+  });
+
+  it("reads the factory's last triage line in plain words", () => {
+    const at = new Date(Date.now() - 2 * 3600 * 1000).toISOString().replace(/\.\d+Z$/, "Z");
+    expect(lastTriage(`${at}: 7 of 7 workstreams filed, 0 reranked`)).toBe("2 h ago: 7 of 7 workstreams filed");
+    expect(lastTriage("something else")).toBe("something else");
   });
 
   it("shows every repository's ranked workstreams with the API key, and a first triage's plan card", async () => {

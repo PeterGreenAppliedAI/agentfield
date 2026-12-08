@@ -113,6 +113,14 @@ function readPick(): string {
   }
 }
 
+/** "2026-12-08T06:10:00Z: 7 of 7 workstreams filed, 0 reranked" (the factory's triage log line) → "2 h ago: 7 of 7 workstreams filed". */
+export function lastTriage(line?: string): string {
+  if (!line) return "";
+  const m = line.match(/^(\d{4}-\d\d-\d\dT[\d:]+Z):\s*(.*)$/);
+  if (!m) return line;
+  return `${since(m[1])}: ${m[2].replace(/, 0 reranked$/, "")}`;
+}
+
 function since(iso?: string): string {
   if (!iso) return "";
   const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
@@ -246,7 +254,7 @@ export function BacklogPage() {
                 <p className="text-xs text-muted-foreground">
                   {b.workstreams.length} workstream{b.workstreams.length === 1 ? "" : "s"}
                   {started.length ? ` · ${started.map((w) => `#${w.issue}`).join(", ")} started` : ""}
-                  {t.last && !running ? ` · last triage: ${t.last}` : ""}
+                  {t.last && !running ? ` · last triage ${lastTriage(t.last)}` : ""}
                 </p>
               </div>
               <Button size="sm" variant={b.workstreams.length ? "outline" : "default"} disabled={running || busy !== null} onClick={() => void triage(repo)}>
@@ -304,11 +312,11 @@ export function BacklogPage() {
                           href={w.url}
                           target="_blank"
                           rel="noreferrer noopener"
-                          className="inline-flex max-w-full items-center gap-1 font-medium hover:underline"
+                          className="font-medium [overflow-wrap:anywhere] hover:underline"
                         >
-                          <span className="truncate">{w.title}</span>
-                          <span className="shrink-0 text-muted-foreground">#{w.issue}</span>
-                          <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+                          {w.title} <span className="whitespace-nowrap text-muted-foreground">
+                            #{w.issue} <ExternalLink className="inline size-3 align-[-1px]" />
+                          </span>
                         </a>
                         {w.why ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{w.why}</p> : null}
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
