@@ -61,7 +61,10 @@ export function normaliseLog(data: unknown): OperatorRecord[] {
       actions: list(r.actions).map((a) => {
         const o = (a && typeof a === "object" ? a : {}) as Record<string, unknown>;
         const res = (o.result && typeof o.result === "object" ? o.result : {}) as ActionResult;
-        return { ...(o as OperatorAction), type: text(o.type) || "an unreadable action", result: res };
+        // every field as the page uses it, never a raw saved value (second recheck, finding 13)
+        const n = typeof o.issue === "number" ? o.issue : undefined;
+        const r = { done: res.done === true, why: text(res.why), note: text(res.note), issue: typeof res.issue === "number" ? res.issue : undefined };
+        return { type: text(o.type) || "an unreadable action", repo: text(o.repo), title: text(o.title), key: text(o.key), issue: n, result: r };
       }),
       recommendations: list(r.recommendations).map(text),
     }));

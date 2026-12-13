@@ -93,3 +93,11 @@ describe("normaliseLog never throws on saved values", () => {
     expect(rec[0].findings?.[0].evidence?.[0]).toContain("file.ts:12");
   });
 });
+
+describe("normaliseLog makes every action field text", () => {
+  it("renders a refused action whose title was an object", async () => {
+    saved = [{ ...LOOK, actions: [{ type: "file_root_cause", repo: { toString: "x" }, title: { toString: "bad" }, result: { done: false, why: { toString: "y" } } }] }];
+    render(<MemoryRouter><OperatorPage /></MemoryRouter>);
+    expect(await screen.findByText(/Filed a root-cause fix/)).toBeTruthy();
+  });
+});
