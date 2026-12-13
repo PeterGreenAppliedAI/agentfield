@@ -76,3 +76,13 @@ describe("OperatorPage", () => {
     expect(normaliseLog({})).toEqual([]);
   });
 });
+
+describe("normaliseLog guards old and malformed records", () => {
+  it("shows a finding whose evidence was saved as one string, and an action that isn't an object", async () => {
+    saved = [{ ...LOOK, findings: [{ what: "w", why: "y", evidence: "src/html.ts" }, "plain finding"], actions: ["oops"], recommendations: "one" }];
+    render(<MemoryRouter><OperatorPage /></MemoryRouter>);
+    expect(await screen.findByText(/Seen in: src\/html.ts/)).toBeTruthy();
+    expect(screen.getByText("plain finding")).toBeTruthy();
+    expect(screen.getByText("one")).toBeTruthy();
+  });
+});

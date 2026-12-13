@@ -29,10 +29,32 @@ export type OperatorRecord = {
   secs?: number;
 };
 
-/** The saved log, newest first; anything that isn't a record is left out. */
+const text = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
+const list = (v: unknown) => (Array.isArray(v) ? v : v == null || v === "" ? [] : [v]);
+
+/** The saved log, newest first; anything that isn't a record is left out, and each record's parts are made safe to show
+ * (a finding's evidence saved as one string, or an action that isn't an object, never breaks the page). */
 export function normaliseLog(data: unknown): OperatorRecord[] {
   if (!Array.isArray(data)) return [];
-  return data.filter((r): r is OperatorRecord => !!r && typeof r === "object" && typeof (r as OperatorRecord).at === "string");
+  return data
+    .filter((r): r is OperatorRecord => !!r && typeof r === "object" && typeof (r as OperatorRecord).at === "string")
+    .map((r) => ({
+      ...r,
+      trigger: text(r.trigger),
+      question: r.question == null ? undefined : text(r.question),
+      summary: text(r.summary),
+      error: r.error == null ? undefined : text(r.error),
+      findings: list(r.findings).map((f) => {
+        const o = (f && typeof f === "object" ? f : { what: f }) as Record<string, unknown>;
+        return { what: text(o.what), why: text(o.why), evidence: list(o.evidence).map(text) };
+      }),
+      actions: list(r.actions).map((a) => {
+        const o = (a && typeof a === "object" ? a : {}) as Record<string, unknown>;
+        const res = (o.result && typeof o.result === "object" ? o.result : {}) as ActionResult;
+        return { ...(o as OperatorAction), type: text(o.type) || "an unreadable action", result: res };
+      }),
+      recommendations: list(r.recommendations).map(text),
+    }));
 }
 
 function when(at: string): string {
