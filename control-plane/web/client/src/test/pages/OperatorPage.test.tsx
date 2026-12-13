@@ -86,3 +86,10 @@ describe("normaliseLog guards old and malformed records", () => {
     expect(screen.getByText("one")).toBeTruthy();
   });
 });
+
+describe("normaliseLog never throws on saved values", () => {
+  it("shows an object whose toString isn't a function", () => {
+    const rec = normaliseLog([{ ...LOOK, findings: [{ what: "w", evidence: [{ toString: "file.ts:12" }] }] }]);
+    expect(rec[0].findings?.[0].evidence?.[0]).toContain("file.ts:12");
+  });
+});

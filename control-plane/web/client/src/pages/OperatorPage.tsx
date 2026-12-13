@@ -29,7 +29,17 @@ export type OperatorRecord = {
   secs?: number;
 };
 
-const text = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
+// any saved value as text, never throwing (an object whose toString isn't a function: Astra's recheck, finding 13)
+const text = (v: unknown): string => {
+  if (typeof v === "string") return v;
+  if (v == null) return "";
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  try {
+    return JSON.stringify(v) ?? "";
+  } catch {
+    return "";
+  }
+};
 const list = (v: unknown) => (Array.isArray(v) ? v : v == null || v === "" ? [] : [v]);
 
 /** The saved log, newest first; anything that isn't a record is left out, and each record's parts are made safe to show
