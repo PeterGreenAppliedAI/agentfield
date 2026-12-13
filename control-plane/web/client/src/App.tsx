@@ -13,6 +13,7 @@ import { VerifyProvenancePage } from "./pages/VerifyProvenancePage";
 import { ComparisonPage } from "./pages/ComparisonPage";
 import { PlaygroundPage } from "./pages/PlaygroundPage";
 import { BacklogPage } from "./pages/BacklogPage";
+import { OperatorPage } from "./pages/OperatorPage";
 import { AccessManagementPage } from "./pages/AccessManagementPage";
 import { TriggersPage } from "./pages/TriggersPage";
 import { IntegrationsPage } from "./pages/IntegrationsPage";
@@ -51,6 +52,7 @@ function AppContent() {
         <Route path="/settings/observability-webhook" element={<Navigate to="/settings" replace />} />
         <Route path="/agents" element={<AgentsPage />} />
         <Route path="/backlog" element={<BacklogPage />} />
+        <Route path="/operator" element={<OperatorPage />} />
         <Route path="/runs" element={<RunsPage />} />
         <Route path="/runs/compare" element={<ComparisonPage />} />
         <Route path="/runs/:runId" element={<RunDetailPage />} />

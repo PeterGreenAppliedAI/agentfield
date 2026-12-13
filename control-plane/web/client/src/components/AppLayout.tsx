@@ -22,6 +22,7 @@ import { SSESyncProvider } from "@/hooks/useSSEQuerySync";
 const routeNames: Record<string, string> = {
   "/dashboard": "Dashboard",
   "/backlog": "Backlog",
+  "/operator": "Operator",
   "/runs": "Runs",
   "/agents": "Agent nodes",
   "/playground": "Playground",

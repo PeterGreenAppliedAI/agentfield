@@ -59,7 +59,7 @@ const PICK_KEY = "devmesh.backlog.repo";
 const serverUrl =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace("/api/ui/v1", "") || window.location.origin;
 
-async function call(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
+export async function call(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
   const key = getGlobalApiKey();
   const res = await fetch(`${serverUrl}${path}`, {
     ...init,
@@ -82,13 +82,13 @@ async function call(path: string, init?: RequestInit): Promise<Record<string, un
   return obj;
 }
 
-async function execute(target: string, input: Record<string, unknown>, async = false) {
+export async function execute(target: string, input: Record<string, unknown>, async = false) {
   const out = await call(`/api/v1/execute/${async ? "async/" : ""}${target}`, { method: "POST", body: JSON.stringify({ input }) });
   if (out.status === "failed") throw new Error(String(out.error || out.error_message || "the factory reported a failure").slice(0, 400));
   return out;
 }
 
-const FINISHED = new Set(["succeeded", "failed", "cancelled", "canceled", "timeout", "error"]);
+export const FINISHED = new Set(["succeeded", "failed", "cancelled", "canceled", "timeout", "error"]);
 
 /** Normalises factory.backlog's answer: an older station answered a bare list (or null) per repository. */
 export function normaliseBacklog(result: unknown): Record<string, RepoBacklog> {
