@@ -94,6 +94,13 @@ type Memory struct {
 	UpdatedAt time.Time      `json:"updated_at" db:"updated_at"`
 
 	Metadata MemoryMetadata `json:"metadata" db:"metadata"`
+
+	// Revision goes up by one on every committed write; it commits with the data (DevMesh, conditional writes).
+	Revision int64 `json:"revision,omitempty" db:"-"`
+	// OperationID names the conditional write that produced this revision.
+	OperationID string `json:"operation_id,omitempty" db:"-"`
+	// Conditional records accept only conditional writes: no unconditional set or delete.
+	Conditional bool `json:"conditional,omitempty" db:"-"`
 }
 
 // MemoryMetadata holds extensible metadata for memory.

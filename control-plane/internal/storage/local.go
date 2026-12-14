@@ -3803,7 +3803,48 @@ func (ls *LocalStorage) QuerySessions(ctx context.Context, filters types.Session
 	return sessions, nil
 }
 
-// SetMemory stores a memory record in BoltDB.
+// Memory write outcomes (DevMesh, conditional writes; COVERAGE_RECORD_DESIGN.md §3b P1-P7).
+var (
+	// ErrMemoryNotFound: the key is absent. Any other GetMemory error is a storage failure, never "not found".
+	ErrMemoryNotFound = errors.New("memory not found")
+	// ErrConditionalRecord: an unconditional set or delete of a record that accepts only conditional writes.
+	ErrConditionalRecord = errors.New("memory record accepts only conditional writes")
+	// ErrConditionalUnsupported: this storage mode has no conditional write.
+	ErrConditionalUnsupported = errors.New("conditional memory writes are not supported in this storage mode")
+)
+
+// RevisionConflictError: a conditional write whose expected revision isn't the current one. Nothing was written.
+type RevisionConflictError struct {
+	Current     int64
+	OperationID string
+}
+
+func (e *RevisionConflictError) Error() string {
+	return fmt.Sprintf("revision conflict: current revision %d (operation %q)", e.Current, e.OperationID)
+}
+
+// currentMemory reads a key's committed value inside a transaction: nil when absent.
+func currentMemory(bucket *bolt.Bucket, key string) (*types.Memory, error) {
+	raw := bucket.Get([]byte(key))
+	if raw == nil {
+		return nil, nil
+	}
+	cur := &types.Memory{}
+	if err := json.Unmarshal(raw, cur); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal current memory from BoltDB: %w", err)
+	}
+	normaliseRevision(cur)
+	return cur, nil
+}
+
+// normaliseRevision: a record written before revisions existed is revision 1 (P1).
+func normaliseRevision(m *types.Memory) {
+	if m != nil && m.Revision == 0 {
+		m.Revision = 1
+	}
+}
+
+// SetMemory stores a memory record in BoltDB. The revision advances; a conditional record is refused (P4, P7).
 func (ls *LocalStorage) SetMemory(ctx context.Context, memory *types.Memory) error {
 	if ls.mode == "postgres" {
 		return ls.setMemoryPostgres(ctx, memory)
@@ -3821,19 +3862,74 @@ func (ls *LocalStorage) SetMemory(ctx context.Context, memory *types.Memory) err
 		}
 
 		key := fmt.Sprintf("%s:%s", memory.ScopeID, memory.Key)
+		cur, err := currentMemory(bucket, key)
+		if err != nil {
+			return err
+		}
+		if cur != nil && cur.Conditional {
+			return ErrConditionalRecord
+		}
+		memory.Revision, memory.OperationID, memory.Conditional = 1, "", false
+		if cur != nil {
+			memory.Revision = cur.Revision + 1
+		}
 		data, err := json.Marshal(memory)
 		if err != nil {
 			return fmt.Errorf("failed to marshal memory: %w", err)
 		}
 
-		// Store in BoltDB
+		// Store in BoltDB. No cache: a read returns the last committed value (P6).
 		if err := bucket.Put([]byte(key), data); err != nil {
 			return fmt.Errorf("failed to put memory in BoltDB: %w", err)
 		}
+		return nil
+	})
+}
 
-		// Update cache
-		ls.cache.Store(fmt.Sprintf("%s:%s", memory.Scope, key), memory)
+// SetMemoryConditional writes memory only if the key's current revision is expected (0: the key must not exist). The
+// comparison and the write are one bbolt read-write transaction, which bbolt runs one at a time and fsyncs on commit
+// (P2). On success memory carries its new revision; on a mismatch nothing is written and a *RevisionConflictError
+// names the current revision and operation.
+func (ls *LocalStorage) SetMemoryConditional(ctx context.Context, memory *types.Memory, expected int64) error {
+	if ls.mode == "postgres" {
+		return ErrConditionalUnsupported // P5: fail closed
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("context cancelled before BoltDB SetMemoryConditional operation: %w", err)
+	}
+	if expected < 0 || memory.OperationID == "" {
+		return fmt.Errorf("a conditional write needs an expected revision of 0 or more and an operation id")
+	}
 
+	return ls.kvStore.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket([]byte(memory.Scope))
+		if bucket == nil {
+			return fmt.Errorf("BoltDB bucket '%s' not found", memory.Scope)
+		}
+		key := fmt.Sprintf("%s:%s", memory.ScopeID, memory.Key)
+		cur, err := currentMemory(bucket, key)
+		if err != nil {
+			return err
+		}
+		var rev int64
+		var curOp string
+		if cur != nil {
+			rev, curOp = cur.Revision, cur.OperationID
+		}
+		if rev != expected {
+			return &RevisionConflictError{Current: rev, OperationID: curOp}
+		}
+		memory.Revision, memory.Conditional = rev+1, true
+		if cur != nil {
+			memory.CreatedAt = cur.CreatedAt
+		}
+		data, err := json.Marshal(memory)
+		if err != nil {
+			return fmt.Errorf("failed to marshal memory: %w", err)
+		}
+		if err := bucket.Put([]byte(key), data); err != nil {
+			return fmt.Errorf("failed to put memory in BoltDB: %w", err)
+		}
 		return nil
 	})
 }
@@ -3849,13 +3945,6 @@ func (ls *LocalStorage) GetMemory(ctx context.Context, scope, scopeID, key strin
 		return nil, fmt.Errorf("context cancelled before BoltDB GetMemory operation: %w", err)
 	}
 
-	cacheKey := fmt.Sprintf("%s:%s:%s", scope, scopeID, key)
-	if val, ok := ls.cache.Load(cacheKey); ok {
-		if memory, ok := val.(*types.Memory); ok {
-			return memory, nil
-		}
-	}
-
 	var memory *types.Memory
 	err := ls.kvStore.View(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(scope))
@@ -3866,22 +3955,20 @@ func (ls *LocalStorage) GetMemory(ctx context.Context, scope, scopeID, key strin
 		boltKey := fmt.Sprintf("%s:%s", scopeID, key)
 		data := bucket.Get([]byte(boltKey))
 		if data == nil {
-			return fmt.Errorf("memory with key '%s' not found in scope '%s' for ID '%s'", key, scope, scopeID)
+			return fmt.Errorf("memory with key '%s' not found in scope '%s' for ID '%s': %w", key, scope, scopeID, ErrMemoryNotFound)
 		}
 
 		memory = &types.Memory{}
 		if err := json.Unmarshal(data, memory); err != nil {
 			return fmt.Errorf("failed to unmarshal memory from BoltDB: %w", err)
 		}
+		normaliseRevision(memory)
 		return nil
 	})
 
 	if err != nil {
 		return nil, err
 	}
-
-	// Store in cache
-	ls.cache.Store(cacheKey, memory)
 
 	return memory, nil
 }
@@ -3904,14 +3991,16 @@ func (ls *LocalStorage) DeleteMemory(ctx context.Context, scope, scopeID, key st
 		}
 
 		boltKey := fmt.Sprintf("%s:%s", scopeID, key)
+		cur, err := currentMemory(bucket, boltKey)
+		if err != nil {
+			return err
+		}
+		if cur != nil && cur.Conditional {
+			return ErrConditionalRecord // P4
+		}
 		if err := bucket.Delete([]byte(boltKey)); err != nil {
 			return fmt.Errorf("failed to delete memory from BoltDB: %w", err)
 		}
-
-		// Delete from cache
-		cacheKey := fmt.Sprintf("%s:%s:%s", scope, scopeID, key)
-		ls.cache.Delete(cacheKey)
-
 		return nil
 	})
 }
@@ -3942,6 +4031,7 @@ func (ls *LocalStorage) ListMemory(ctx context.Context, scope, scopeID string) (
 			if err := json.Unmarshal(v, memory); err != nil {
 				return fmt.Errorf("failed to unmarshal memory from BoltDB: %w", err)
 			}
+			normaliseRevision(memory)
 			memories = append(memories, memory)
 		}
 		return nil
@@ -4064,7 +4154,7 @@ func (ls *LocalStorage) getMemoryPostgres(ctx context.Context, scope, scopeID, k
 	var payload []byte
 	if err := row.Scan(&payload); err != nil {
 		if err == sql.ErrNoRows {
-			return nil, fmt.Errorf("memory with key '%s' not found in scope '%s' for ID '%s'", key, scope, scopeID)
+			return nil, fmt.Errorf("memory with key '%s' not found in scope '%s' for ID '%s': %w", key, scope, scopeID, ErrMemoryNotFound)
 		}
 		return nil, fmt.Errorf("failed to load memory from postgres: %w", err)
 	}

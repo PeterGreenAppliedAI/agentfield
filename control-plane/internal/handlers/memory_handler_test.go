@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"fmt"
+
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,7 +53,7 @@ func (m *memoryStorageStub) GetMemory(ctx context.Context, scope, scopeID, key s
 	k := m.composite(scope, scopeID, key)
 	mem, ok := m.store[k]
 	if !ok {
-		return nil, errors.New("not found")
+		return nil, fmt.Errorf("not found: %w", storage.ErrMemoryNotFound) // the storage contract (P6)
 	}
 	return mem, nil
 }

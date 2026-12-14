@@ -3,11 +3,13 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/internal/server/middleware"
+	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
 	"github.com/gin-gonic/gin"
@@ -28,11 +30,27 @@ type MemoryStorage interface {
 	SimilaritySearch(ctx context.Context, scope, scopeID string, queryEmbedding []float32, topK int, filters map[string]interface{}) ([]*types.VectorSearchResult, error)
 }
 
-// SetMemoryRequest defines the structure for setting a memory value.
+// SetMemoryRequest defines the structure for setting a memory value. With ExpectedRevision it is a conditional write
+// (DevMesh, COVERAGE_RECORD_DESIGN.md §3b): committed only if the key's revision is that number (0: must not exist).
 type SetMemoryRequest struct {
-	Key   string      `json:"key" binding:"required"`
-	Data  interface{} `json:"data" binding:"required"`
-	Scope *string     `json:"scope,omitempty"`
+	Key              string      `json:"key" binding:"required"`
+	Data             interface{} `json:"data" binding:"required"`
+	Scope            *string     `json:"scope,omitempty"`
+	ExpectedRevision *int64      `json:"expected_revision,omitempty"`
+	OperationID      string      `json:"operation_id,omitempty"`
+}
+
+// ConditionalMemoryStorage is the storage that offers conditional writes (P2). Storage without it refuses them (P5).
+type ConditionalMemoryStorage interface {
+	SetMemoryConditional(ctx context.Context, memory *types.Memory, expected int64) error
+}
+
+// RevisionConflictResponse: a conditional write that wasn't committed, with what is current.
+type RevisionConflictResponse struct {
+	Error              string `json:"error"`
+	CurrentRevision    int64  `json:"current_revision"`
+	CurrentOperationID string `json:"current_operation_id"`
+	Code               int    `json:"code"`
 }
 
 // GetMemoryRequest defines the structure for getting a memory value.
@@ -138,6 +156,17 @@ func SetMemoryHandler(storageProvider MemoryStorage) gin.HandlerFunc {
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
+		if req.ExpectedRevision != nil {
+			if *req.ExpectedRevision < 0 || req.OperationID == "" || len(req.OperationID) > 128 {
+				c.JSON(http.StatusBadRequest, ErrorResponse{
+					Error:   "invalid_request",
+					Details: "a conditional write needs expected_revision >= 0 and an operation_id of 1-128 characters",
+					Code:    http.StatusBadRequest,
+				})
+				return
+			}
+			memory.OperationID = req.OperationID
+		}
 		logger.Logger.Debug().
 			Str("operation", "set_memory").
 			Str("scope", scope).
@@ -151,7 +180,31 @@ func SetMemoryHandler(storageProvider MemoryStorage) gin.HandlerFunc {
 			Str("scope_id", scopeID).
 			Str("key", req.Key).
 			Msg("persisting memory")
-		if err := storageProvider.SetMemory(ctx, memory); err != nil {
+		var err2 error
+		if req.ExpectedRevision != nil {
+			cs, ok := storageProvider.(ConditionalMemoryStorage)
+			if !ok {
+				err2 = storage.ErrConditionalUnsupported
+			} else {
+				err2 = cs.SetMemoryConditional(ctx, memory, *req.ExpectedRevision)
+			}
+		} else {
+			err2 = storageProvider.SetMemory(ctx, memory)
+		}
+		var conflict *storage.RevisionConflictError
+		switch {
+		case errors.As(err2, &conflict):
+			c.JSON(http.StatusConflict, RevisionConflictResponse{Error: "revision_conflict", CurrentRevision: conflict.Current,
+				CurrentOperationID: conflict.OperationID, Code: http.StatusConflict})
+			return
+		case errors.Is(err2, storage.ErrConditionalRecord):
+			c.JSON(http.StatusConflict, ErrorResponse{Error: "conditional_record", Details: err2.Error(), Code: http.StatusConflict})
+			return
+		case errors.Is(err2, storage.ErrConditionalUnsupported):
+			c.JSON(http.StatusNotImplemented, ErrorResponse{Error: "conditional_unsupported", Details: err2.Error(), Code: http.StatusNotImplemented})
+			return
+		}
+		if err := err2; err != nil {
 			logger.Logger.Error().
 				Err(err).
 				Str("operation", "set_memory").
@@ -264,11 +317,19 @@ func GetMemoryHandler(storageProvider MemoryStorage) gin.HandlerFunc {
 				return
 			}
 			memory, err := storageProvider.GetMemory(ctx, scope, scopeID, req.Key)
-			if err != nil {
+			if errors.Is(err, storage.ErrMemoryNotFound) {
 				c.JSON(http.StatusNotFound, ErrorResponse{
 					Error:   "not_found",
 					Details: err.Error(),
 					Code:    http.StatusNotFound,
+				})
+				return
+			}
+			if err != nil { // P6: a storage failure is never "not found"
+				c.JSON(http.StatusInternalServerError, ErrorResponse{
+					Error:   "storage_error",
+					Details: err.Error(),
+					Code:    http.StatusInternalServerError,
 				})
 				return
 			}
@@ -328,7 +389,10 @@ func DeleteMemoryHandler(storageProvider MemoryStorage) gin.HandlerFunc {
 			previousData = existingMemory.Data
 		}
 
-		if err := storageProvider.DeleteMemory(ctx, scope, scopeID, req.Key); err != nil {
+		if err := storageProvider.DeleteMemory(ctx, scope, scopeID, req.Key); errors.Is(err, storage.ErrConditionalRecord) {
+			c.JSON(http.StatusConflict, ErrorResponse{Error: "conditional_record", Details: err.Error(), Code: http.StatusConflict})
+			return
+		} else if err != nil {
 			c.JSON(http.StatusNotFound, ErrorResponse{
 				Error:   "not_found",
 				Details: err.Error(),

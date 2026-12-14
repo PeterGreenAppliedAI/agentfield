@@ -476,7 +476,8 @@ func TestPostgresMemoryHelpersCoverage(t *testing.T) {
 		require.Same(t, cached, got)
 
 		_, err = ls.getMemoryPostgres(ctx, "session", "scope-1", "missing")
-		require.EqualError(t, err, "memory with key 'missing' not found in scope 'session' for ID 'scope-1'")
+		require.EqualError(t, err, "memory with key 'missing' not found in scope 'session' for ID 'scope-1': memory not found")
+		require.ErrorIs(t, err, ErrMemoryNotFound) // a missing key is distinct from a storage failure (P6)
 
 		_, err = ls.db.ExecContext(ctx, `INSERT INTO kv_store(scope, scope_id, key, value, updated_at) VALUES (?, ?, ?, ?, ?)`,
 			"session", "scope-1", "bad", []byte(`{"scope":"session","scope_id":"scope-1","key":"bad","data":{"broken"}`), time.Now().UTC())
