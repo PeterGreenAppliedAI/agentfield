@@ -42,6 +42,7 @@ func memoryRouter(s MemoryStorage, wrap func(gin.HandlerFunc) gin.HandlerFunc) *
 		wrap = func(h gin.HandlerFunc) gin.HandlerFunc { return h }
 	}
 	r.POST("/api/v1/memory/set", wrap(SetMemoryHandler(s)))
+	r.POST("/api/v1/memory/set-if", wrap(SetMemoryConditionalHandler(s)))
 	r.POST("/api/v1/memory/get", GetMemoryHandler(s))
 	r.POST("/api/v1/memory/delete", DeleteMemoryHandler(s))
 	return r
@@ -70,11 +71,11 @@ func TestConditionalWritesOverHTTP(t *testing.T) {
 	code, _ := post(t, r, "/api/v1/memory/get", `{"key":"coverage/o/r","scope":"global"}`)
 	require.Equal(t, http.StatusNotFound, code)
 
-	code, out := post(t, r, "/api/v1/memory/set", cset("one", 0, "op-1"))
+	code, out := post(t, r, "/api/v1/memory/set-if", cset("one", 0, "op-1"))
 	require.Equal(t, http.StatusOK, code, out)
 	require.Equal(t, float64(1), out["revision"])
 
-	code, out = post(t, r, "/api/v1/memory/set", cset("stale", 0, "op-2"))
+	code, out = post(t, r, "/api/v1/memory/set-if", cset("stale", 0, "op-2"))
 	require.Equal(t, http.StatusConflict, code)
 	require.Equal(t, "revision_conflict", out["error"])
 	require.Equal(t, float64(1), out["current_revision"])
@@ -87,8 +88,13 @@ func TestConditionalWritesOverHTTP(t *testing.T) {
 	require.Equal(t, http.StatusConflict, code)
 	require.Equal(t, "conditional_record", out["error"])
 
-	code, out = post(t, r, "/api/v1/memory/set", `{"key":"coverage/o/r","scope":"global","data":1,"expected_revision":1}`)
+	code, out = post(t, r, "/api/v1/memory/set-if", `{"key":"coverage/o/r","scope":"global","data":1,"expected_revision":1}`)
 	require.Equal(t, http.StatusBadRequest, code, out) // no operation id
+	code, out = post(t, r, "/api/v1/memory/set-if", `{"key":"coverage/o/r","scope":"global","data":1,"operation_id":"x"}`)
+	require.Equal(t, http.StatusBadRequest, code, out) // no expected revision
+	// W1: the ordinary path refuses a conditional request instead of applying it unconditionally
+	code, out = post(t, r, "/api/v1/memory/set", cset("via-set", 1, "op-3"))
+	require.Equal(t, http.StatusBadRequest, code, out)
 
 	code, out = post(t, r, "/api/v1/memory/get", `{"key":"coverage/o/r","scope":"global"}`)
 	require.Equal(t, http.StatusOK, code)
@@ -109,7 +115,7 @@ func TestFailedReadsAndUnsupportedStorage(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, code)
 
 	r = memoryRouter(newMemoryStorageStub(), nil)
-	code, out := post(t, r, "/api/v1/memory/set", cset("x", 0, "op"))
+	code, out := post(t, r, "/api/v1/memory/set-if", cset("x", 0, "op"))
 	require.Equal(t, http.StatusNotImplemented, code, out)
 }
 
@@ -145,7 +151,7 @@ func TestTimedOutWritesAreSettledByResending(t *testing.T) {
 	defer srv.Close()
 	send := func(timeout time.Duration, body string) (int, map[string]any, error) {
 		cl := &http.Client{Timeout: timeout}
-		resp, err := cl.Post(srv.URL+"/api/v1/memory/set", "application/json", bytes.NewBufferString(body))
+		resp, err := cl.Post(srv.URL+"/api/v1/memory/set-if", "application/json", bytes.NewBufferString(body))
 		if err != nil {
 			return 0, nil, err
 		}
@@ -186,4 +192,35 @@ func TestTimedOutWritesAreSettledByResending(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusConflict, code)
 	require.Equal(t, "op-b", get().OperationID)
+}
+
+// W2: a conditional write never applies to an existing ordinary record (whose revisions restart when it is deleted and
+// recreated); W1: a server without /set-if writes nothing for it (here: the route doesn't exist, 404).
+func TestConditionalWritesNeedAConditionalRecord(t *testing.T) {
+	ls := realMemoryStorage(t)
+	r := memoryRouter(ls, nil)
+	code, out := post(t, r, "/api/v1/memory/set", `{"key":"coverage/o/r","scope":"global","data":{"v":"ordinary"}}`)
+	require.Equal(t, http.StatusOK, code, out)
+	for _, expected := range []int{0, 1} {
+		code, out = post(t, r, "/api/v1/memory/set-if", cset("x", expected, "op"))
+		require.Equal(t, http.StatusConflict, code, out)
+	}
+	code, out = post(t, r, "/api/v1/memory/get", `{"key":"coverage/o/r","scope":"global"}`)
+	require.Equal(t, map[string]any{"v": "ordinary"}, out["data"])
+	require.Nil(t, out["conditional"])
+
+	gin.SetMode(gin.TestMode)
+	old := gin.New()
+	old.POST("/api/v1/memory/set", SetMemoryHandler(ls))
+	code, _ = post(t, old, "/api/v1/memory/set-if", strings.Replace(cset("y", 0, "op"), "coverage/o/r", "coverage/o/q", 1))
+	require.Equal(t, http.StatusNotFound, code)
+	_, err := ls.GetMemory(context.Background(), "global", "global", "coverage/o/q")
+	require.ErrorIs(t, err, storage.ErrMemoryNotFound)
+}
+
+// W3: the unscoped (hierarchical) read answers 500 when a storage read fails, never 404.
+func TestUnscopedFailedReadsAreNotNotFound(t *testing.T) {
+	r := memoryRouter(failingGet{newMemoryStorageStub()}, nil)
+	code, _ := post(t, r, "/api/v1/memory/get", `{"key":"k"}`)
+	require.Equal(t, http.StatusInternalServerError, code)
 }

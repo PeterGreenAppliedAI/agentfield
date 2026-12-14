@@ -71,6 +71,16 @@ type MemoryResponse struct {
 
 // SetMemoryHandler handles the request to set a memory value.
 func SetMemoryHandler(storageProvider MemoryStorage) gin.HandlerFunc {
+	return setMemory(storageProvider, false)
+}
+
+// SetMemoryConditionalHandler: POST /api/v1/memory/set-if, the conditional write on its own path (W1). A server without
+// it answers 404 and writes nothing, so a client can never have a conditional write applied unconditionally.
+func SetMemoryConditionalHandler(storageProvider MemoryStorage) gin.HandlerFunc {
+	return setMemory(storageProvider, true)
+}
+
+func setMemory(storageProvider MemoryStorage, conditional bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
 		logger.Logger.Debug().
@@ -156,8 +166,16 @@ func SetMemoryHandler(storageProvider MemoryStorage) gin.HandlerFunc {
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
-		if req.ExpectedRevision != nil {
-			if *req.ExpectedRevision < 0 || req.OperationID == "" || len(req.OperationID) > 128 {
+		if !conditional && req.ExpectedRevision != nil {
+			c.JSON(http.StatusBadRequest, ErrorResponse{
+				Error:   "invalid_request",
+				Details: "a conditional write goes to /api/v1/memory/set-if",
+				Code:    http.StatusBadRequest,
+			})
+			return
+		}
+		if conditional {
+			if req.ExpectedRevision == nil || *req.ExpectedRevision < 0 || req.OperationID == "" || len(req.OperationID) > 128 {
 				c.JSON(http.StatusBadRequest, ErrorResponse{
 					Error:   "invalid_request",
 					Details: "a conditional write needs expected_revision >= 0 and an operation_id of 1-128 characters",
@@ -199,6 +217,9 @@ func SetMemoryHandler(storageProvider MemoryStorage) gin.HandlerFunc {
 			return
 		case errors.Is(err2, storage.ErrConditionalRecord):
 			c.JSON(http.StatusConflict, ErrorResponse{Error: "conditional_record", Details: err2.Error(), Code: http.StatusConflict})
+			return
+		case errors.Is(err2, storage.ErrNotConditional):
+			c.JSON(http.StatusConflict, ErrorResponse{Error: "not_conditional", Details: err2.Error(), Code: http.StatusConflict})
 			return
 		case errors.Is(err2, storage.ErrConditionalUnsupported):
 			c.JSON(http.StatusNotImplemented, ErrorResponse{Error: "conditional_unsupported", Details: err2.Error(), Code: http.StatusNotImplemented})
@@ -351,6 +372,14 @@ func GetMemoryHandler(storageProvider MemoryStorage) gin.HandlerFunc {
 				memory, err := storageProvider.GetMemory(ctx, scope, scopeID, req.Key)
 				if err == nil {
 					c.JSON(http.StatusOK, memory)
+					return
+				}
+				if !errors.Is(err, storage.ErrMemoryNotFound) { // W3: a storage failure is never "not found"
+					c.JSON(http.StatusInternalServerError, ErrorResponse{
+						Error:   "storage_error",
+						Details: err.Error(),
+						Code:    http.StatusInternalServerError,
+					})
 					return
 				}
 			}

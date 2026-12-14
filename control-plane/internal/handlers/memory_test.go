@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Agent-Field/agentfield/control-plane/internal/storage"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
 	"github.com/gin-gonic/gin"
@@ -271,7 +272,7 @@ func TestGetMemoryHandler(t *testing.T) {
 			setupMock: func(m *MockMemoryStorage) {
 				// Only global scope will be checked (no headers)
 				m.On("GetMemory", mock.Anything, "global", "global", "missing-key").
-					Return(nil, errors.New("not found"))
+					Return(nil, storage.ErrMemoryNotFound) // any other error is a storage failure (500), never 404
 			},
 			expectedStatus: http.StatusNotFound,
 		},

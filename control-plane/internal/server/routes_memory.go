@@ -39,6 +39,7 @@ func (s *AgentFieldServer) registerMemoryRoutes(agentAPI *gin.RouterGroup) {
 
 		// Key-value memory endpoints
 		memoryGroup.POST("/set", handlers.SetMemoryHandler(s.storage))
+		memoryGroup.POST("/set-if", handlers.SetMemoryConditionalHandler(s.storage)) // DevMesh W1: conditional writes only
 		memoryGroup.POST("/get", handlers.GetMemoryHandler(s.storage))
 		memoryGroup.POST("/delete", handlers.DeleteMemoryHandler(s.storage))
 		memoryGroup.GET("/list", handlers.ListMemoryHandler(s.storage))

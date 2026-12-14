@@ -66,6 +66,10 @@ func (s *authorizedMemoryStore) SetMemory(_ context.Context, m *types.Memory) er
 	s.touch("set", m.Scope, m.ScopeID)
 	return nil
 }
+func (s *authorizedMemoryStore) SetMemoryConditional(_ context.Context, m *types.Memory, _ int64) error {
+	s.touch("set", m.Scope, m.ScopeID)
+	return nil
+}
 func (s *authorizedMemoryStore) DeleteMemory(_ context.Context, scope, id, key string) error {
 	s.touch("delete", scope, id)
 	return nil
@@ -151,6 +155,7 @@ type memoryRouteCase struct{ method, route, path, body string }
 
 var memoryDenialCases = []memoryRouteCase{
 	{"POST", "/set", "/set", `{"key":"k","data":"new","scope":"SCOPE"}`},
+	{"POST", "/set-if", "/set-if", `{"key":"k","data":"new","scope":"SCOPE","expected_revision":0,"operation_id":"op"}`},
 	{"POST", "/get", "/get", `{"key":"k","scope":"SCOPE"}`},
 	{"POST", "/delete", "/delete", `{"key":"k","scope":"SCOPE"}`},
 	{"GET", "/list", "/list?scope=SCOPE", ``},

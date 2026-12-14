@@ -3811,6 +3811,8 @@ var (
 	ErrConditionalRecord = errors.New("memory record accepts only conditional writes")
 	// ErrConditionalUnsupported: this storage mode has no conditional write.
 	ErrConditionalUnsupported = errors.New("conditional memory writes are not supported in this storage mode")
+	// ErrNotConditional: a conditional write to an existing ordinary record (W2): nothing was written.
+	ErrNotConditional = errors.New("memory record is not conditional; a conditional write applies only to a missing key or a conditional record")
 )
 
 // RevisionConflictError: a conditional write whose expected revision isn't the current one. Nothing was written.
@@ -3915,6 +3917,11 @@ func (ls *LocalStorage) SetMemoryConditional(ctx context.Context, memory *types.
 		var curOp string
 		if cur != nil {
 			rev, curOp = cur.Revision, cur.OperationID
+		}
+		// W2: a conditional write applies only to a missing key (expected 0) or a conditional record; an ordinary record's
+		// revisions restart when it is deleted and recreated, so they can't exclude a stale write
+		if cur != nil && !cur.Conditional {
+			return ErrNotConditional
 		}
 		if rev != expected {
 			return &RevisionConflictError{Current: rev, OperationID: curOp}

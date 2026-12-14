@@ -124,8 +124,21 @@ func TestUnconditionalWritesAdvanceTheRevision(t *testing.T) {
 	got, err = ls.GetMemory(ctx, "global", "global", "legacy")
 	require.NoError(t, err)
 	require.Equal(t, int64(1), got.Revision)
-	conflictOf(t, ls.SetMemoryConditional(ctx, condMemory("legacy", "op-x", `"new"`), 0))
-	require.NoError(t, ls.SetMemoryConditional(ctx, condMemory("legacy", "op-x", `"new"`), 1))
+	// W2: a conditional write never applies to an ordinary record, whatever revision it names
+	require.ErrorIs(t, ls.SetMemoryConditional(ctx, condMemory("legacy", "op-x", `"new"`), 0), ErrNotConditional)
+	require.ErrorIs(t, ls.SetMemoryConditional(ctx, condMemory("legacy", "op-x", `"new"`), 1), ErrNotConditional)
+
+	// the review's case (revision 3, finding 2): read an ordinary record at revision 1, delete it, recreate it with other
+	// data (revision 1 again); the delayed conditional write naming revision 1 is refused, and the new data stays
+	require.NoError(t, ls.SetMemory(ctx, condMemory("re", "", `"first"`)))
+	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", "re"))
+	require.NoError(t, ls.SetMemory(ctx, condMemory("re", "", `"recreated"`)))
+	require.ErrorIs(t, ls.SetMemoryConditional(ctx, condMemory("re", "op-late", `"stale"`), 1), ErrNotConditional)
+	got, err = ls.GetMemory(ctx, "global", "global", "re")
+	require.NoError(t, err)
+	raw, err := json.Marshal(got.Data)
+	require.NoError(t, err)
+	require.JSONEq(t, `"recreated"`, string(raw))
 }
 
 // P-7: a missing key is ErrMemoryNotFound; a storage failure is not.
