@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -3839,6 +3840,31 @@ func currentMemory(bucket *bolt.Bucket, key string) (*types.Memory, error) {
 	return cur, nil
 }
 
+// deletedRevisions: per scope and key, the last revision a deleted record had (finding 1 of candidate 93 revision 4). A
+// record created again at that key starts above it, so a delayed conditional write naming a revision the key held before
+// its deletion can never match the recreated record. One small entry per deleted key; kept in the same bbolt transaction
+// as the delete and the create.
+const deletedRevisionsBucket = "memory_deleted_revisions"
+
+func deletedRevisionKey(scope, key string) []byte { return []byte(scope + "\x00" + key) }
+
+// revisionFloor: the last revision of a deleted record at this key, or 0. A malformed entry is an error, never 0.
+func revisionFloor(tx *bolt.Tx, scope, key string) (int64, error) {
+	b := tx.Bucket([]byte(deletedRevisionsBucket))
+	if b == nil {
+		return 0, nil
+	}
+	raw := b.Get(deletedRevisionKey(scope, key))
+	if raw == nil {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("the deleted revision of %q is malformed", key)
+	}
+	return n, nil
+}
+
 // normaliseRevision: a record written before revisions existed is revision 1 (P1).
 func normaliseRevision(m *types.Memory) {
 	if m != nil && m.Revision == 0 {
@@ -3874,6 +3900,10 @@ func (ls *LocalStorage) SetMemory(ctx context.Context, memory *types.Memory) err
 		memory.Revision, memory.OperationID, memory.Conditional = 1, "", false
 		if cur != nil {
 			memory.Revision = cur.Revision + 1
+		} else if floor, err := revisionFloor(tx, memory.Scope, key); err != nil {
+			return err
+		} else {
+			memory.Revision = floor + 1 // a recreated key's revisions continue above the deleted record's
 		}
 		data, err := json.Marshal(memory)
 		if err != nil {
@@ -3929,6 +3959,10 @@ func (ls *LocalStorage) SetMemoryConditional(ctx context.Context, memory *types.
 		memory.Revision, memory.Conditional = rev+1, true
 		if cur != nil {
 			memory.CreatedAt = cur.CreatedAt
+		} else if floor, err := revisionFloor(tx, memory.Scope, key); err != nil {
+			return err
+		} else {
+			memory.Revision = floor + 1 // finding 1: a missing key matches expected 0, and is created above a deleted record's revisions
 		}
 		data, err := json.Marshal(memory)
 		if err != nil {
@@ -4004,6 +4038,19 @@ func (ls *LocalStorage) DeleteMemory(ctx context.Context, scope, scopeID, key st
 		}
 		if cur != nil && cur.Conditional {
 			return ErrConditionalRecord // P4
+		}
+		if cur != nil { // finding 1: the key's revisions never repeat once it is created again
+			floor, err := revisionFloor(tx, scope, boltKey)
+			if err != nil {
+				return err
+			}
+			b, err := tx.CreateBucketIfNotExists([]byte(deletedRevisionsBucket))
+			if err != nil {
+				return fmt.Errorf("failed to keep the deleted revision: %w", err)
+			}
+			if err := b.Put(deletedRevisionKey(scope, boltKey), []byte(strconv.FormatInt(max(floor, cur.Revision), 10))); err != nil {
+				return fmt.Errorf("failed to keep the deleted revision: %w", err)
+			}
 		}
 		if err := bucket.Delete([]byte(boltKey)); err != nil {
 			return fmt.Errorf("failed to delete memory from BoltDB: %w", err)

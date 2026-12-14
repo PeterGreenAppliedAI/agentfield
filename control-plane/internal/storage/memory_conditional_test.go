@@ -189,3 +189,53 @@ func TestPostgresModeRefusesConditionalWrites(t *testing.T) {
 	ls := &LocalStorage{mode: "postgres"}
 	require.ErrorIs(t, ls.SetMemoryConditional(context.Background(), condMemory("k", "op", `1`), 0), ErrConditionalUnsupported)
 }
+
+// Candidate 93 revision 4, finding 1: a deleted key's revisions never repeat. Read an ordinary record at revision 1, delay
+// a conditional write naming 1, delete the record and create it again conditionally: the new record is above the deleted
+// one's revisions, so the delayed write conflicts and the new data stays. An ordinary recreation continues above it too,
+// and a second delete keeps the highest.
+func TestDeletedKeysRevisionsNeverRepeat(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	require.NoError(t, ls.SetMemory(ctx, condMemory("k", "", `"first"`)))
+	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", "k"))
+	m := condMemory("k", "op-new", `"recreated"`)
+	require.NoError(t, ls.SetMemoryConditional(ctx, m, 0)) // a missing key still matches expected 0
+	require.Equal(t, int64(2), m.Revision)
+	c := conflictOf(t, ls.SetMemoryConditional(ctx, condMemory("k", "op-late", `"stale"`), 1))
+	require.Equal(t, int64(2), c.Current)
+	got, err := ls.GetMemory(ctx, "global", "global", "k")
+	require.NoError(t, err)
+	raw, err := json.Marshal(got.Data)
+	require.NoError(t, err)
+	require.JSONEq(t, `"recreated"`, string(raw))
+
+	// ordinary: delete at revision 3, recreate at 4; delete again, the floor stays the highest
+	require.NoError(t, ls.SetMemory(ctx, condMemory("p", "", `1`)))
+	require.NoError(t, ls.SetMemory(ctx, condMemory("p", "", `2`)))
+	require.NoError(t, ls.SetMemory(ctx, condMemory("p", "", `3`)))
+	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", "p"))
+	p := condMemory("p", "", `4`)
+	require.NoError(t, ls.SetMemory(ctx, p))
+	require.Equal(t, int64(4), p.Revision)
+	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", "p"))
+	p = condMemory("p", "", `5`)
+	require.NoError(t, ls.SetMemory(ctx, p))
+	require.Equal(t, int64(5), p.Revision)
+
+	// another scope's key with the same name has its own floor; a key never deleted starts at 1
+	o := condMemory("fresh", "op-f", `0`)
+	require.NoError(t, ls.SetMemoryConditional(ctx, o, 0))
+	require.Equal(t, int64(1), o.Revision)
+
+	// the floor survives a restart (it is in the same file, written in the delete's transaction)
+	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", "fresh"+"-none")) // deleting a missing key keeps nothing
+	require.NoError(t, ls.kvStore.View(func(tx *bolt.Tx) error {
+		n, err := revisionFloor(tx, "global", "global:fresh-none")
+		require.NoError(t, err)
+		require.Equal(t, int64(0), n)
+		n, err = revisionFloor(tx, "global", "global:p")
+		require.NoError(t, err)
+		require.Equal(t, int64(4), n)
+		return nil
+	}))
+}
