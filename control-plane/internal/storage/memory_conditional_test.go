@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -192,10 +193,19 @@ func TestPostgresModeRefusesConditionalWrites(t *testing.T) {
 
 // Candidate 93 revision 4, finding 1: a deleted key's revisions never repeat. Read an ordinary record at revision 1, delay
 // a conditional write naming 1, delete the record and create it again conditionally: the new record is above the deleted
-// one's revisions, so the delayed write conflicts and the new data stays. An ordinary recreation continues above it too,
-// and a second delete keeps the highest.
+// one's revisions, so the delayed write conflicts and the new data stays. An ordinary recreation continues above it too, a
+// second delete keeps the highest, another scope keeps its own, and the history survives closing and reopening the store.
 func TestDeletedKeysRevisionsNeverRepeat(t *testing.T) {
-	ls, ctx := setupLocalStorage(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := StorageConfig{Mode: "local", Local: LocalStorageConfig{
+		DatabasePath: filepath.Join(dir, "agentfield.db"), KVStorePath: filepath.Join(dir, "agentfield.bolt")}}
+	open := func() *LocalStorage {
+		ls := NewLocalStorage(LocalStorageConfig{})
+		require.NoError(t, ls.Initialize(ctx, cfg))
+		return ls
+	}
+	ls := open()
 	require.NoError(t, ls.SetMemory(ctx, condMemory("k", "", `"first"`)))
 	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", "k"))
 	m := condMemory("k", "op-new", `"recreated"`)
@@ -210,32 +220,42 @@ func TestDeletedKeysRevisionsNeverRepeat(t *testing.T) {
 	require.JSONEq(t, `"recreated"`, string(raw))
 
 	// ordinary: delete at revision 3, recreate at 4; delete again, the floor stays the highest
-	require.NoError(t, ls.SetMemory(ctx, condMemory("p", "", `1`)))
-	require.NoError(t, ls.SetMemory(ctx, condMemory("p", "", `2`)))
-	require.NoError(t, ls.SetMemory(ctx, condMemory("p", "", `3`)))
+	for _, v := range []string{`1`, `2`, `3`} {
+		require.NoError(t, ls.SetMemory(ctx, condMemory("p", "", v)))
+	}
 	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", "p"))
 	p := condMemory("p", "", `4`)
 	require.NoError(t, ls.SetMemory(ctx, p))
 	require.Equal(t, int64(4), p.Revision)
 	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", "p"))
+	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", "p")) // deleting a missing key keeps the floor
+
+	// another scope with the same key has its own history; a key never deleted starts at 1
+	s := &types.Memory{Scope: "session", ScopeID: "global", Key: "p", Data: json.RawMessage(`0`), OperationID: "op-s"}
+	require.NoError(t, ls.SetMemoryConditional(ctx, s, 0))
+	require.Equal(t, int64(1), s.Revision)
+
+	// the history survives closing and reopening the store
+	require.NoError(t, ls.Close(ctx))
+	ls = open()
+	defer ls.Close(ctx)
 	p = condMemory("p", "", `5`)
 	require.NoError(t, ls.SetMemory(ctx, p))
 	require.Equal(t, int64(5), p.Revision)
+	conflictOf(t, ls.SetMemoryConditional(ctx, condMemory("k", "op-later", `"stale"`), 1))
+}
 
-	// another scope's key with the same name has its own floor; a key never deleted starts at 1
-	o := condMemory("fresh", "op-f", `0`)
-	require.NoError(t, ls.SetMemoryConditional(ctx, o, 0))
-	require.Equal(t, int64(1), o.Revision)
-
-	// the floor survives a restart (it is in the same file, written in the delete's transaction)
-	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", "fresh"+"-none")) // deleting a missing key keeps nothing
-	require.NoError(t, ls.kvStore.View(func(tx *bolt.Tx) error {
-		n, err := revisionFloor(tx, "global", "global:fresh-none")
-		require.NoError(t, err)
-		require.Equal(t, int64(0), n)
-		n, err = revisionFloor(tx, "global", "global:p")
-		require.NoError(t, err)
-		require.Equal(t, int64(4), n)
-		return nil
-	}))
+// Increment 1 review: any key the scope accepts stays deletable. The history is kept under the record's own key, so a
+// record whose stored key is at bbolt's 32,768-byte limit is deleted (and its history kept) like any other.
+func TestTheLongestKeyStaysDeletable(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	key := strings.Repeat("k", bolt.MaxKeySize-len("global:"))
+	m := condMemory(key, "", `"v"`)
+	require.NoError(t, ls.SetMemory(ctx, m))
+	require.NoError(t, ls.DeleteMemory(ctx, "global", "global", key))
+	_, err := ls.GetMemory(ctx, "global", "global", key)
+	require.ErrorIs(t, err, ErrMemoryNotFound)
+	again := condMemory(key, "op-1", `"w"`)
+	require.NoError(t, ls.SetMemoryConditional(ctx, again, 0))
+	require.Equal(t, int64(2), again.Revision)
 }

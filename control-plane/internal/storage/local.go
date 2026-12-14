@@ -3842,19 +3842,18 @@ func currentMemory(bucket *bolt.Bucket, key string) (*types.Memory, error) {
 
 // deletedRevisions: per scope and key, the last revision a deleted record had (finding 1 of candidate 93 revision 4). A
 // record created again at that key starts above it, so a delayed conditional write naming a revision the key held before
-// its deletion can never match the recreated record. One small entry per deleted key; kept in the same bbolt transaction
-// as the delete and the create.
-const deletedRevisionsBucket = "memory_deleted_revisions"
-
-func deletedRevisionKey(scope, key string) []byte { return []byte(scope + "\x00" + key) }
+// its deletion can never match the recreated record. Kept in one bucket per scope under exactly the record's own key, so
+// any key the scope bucket accepts is accepted here too (increment 1 review: a longer key could exceed bbolt's limit and
+// make a valid record undeletable). One small entry per deleted key, written in the delete's own transaction.
+func deletedRevisionsBucket(scope string) []byte { return []byte("memory_deleted_revisions:" + scope) }
 
 // revisionFloor: the last revision of a deleted record at this key, or 0. A malformed entry is an error, never 0.
 func revisionFloor(tx *bolt.Tx, scope, key string) (int64, error) {
-	b := tx.Bucket([]byte(deletedRevisionsBucket))
+	b := tx.Bucket(deletedRevisionsBucket(scope))
 	if b == nil {
 		return 0, nil
 	}
-	raw := b.Get(deletedRevisionKey(scope, key))
+	raw := b.Get([]byte(key))
 	if raw == nil {
 		return 0, nil
 	}
@@ -3948,8 +3947,8 @@ func (ls *LocalStorage) SetMemoryConditional(ctx context.Context, memory *types.
 		if cur != nil {
 			rev, curOp = cur.Revision, cur.OperationID
 		}
-		// W2: a conditional write applies only to a missing key (expected 0) or a conditional record; an ordinary record's
-		// revisions restart when it is deleted and recreated, so they can't exclude a stale write
+		// W2: a conditional write applies only to a missing key (expected 0) or a conditional record, never to an ordinary
+		// record, whose revisions any unconditional write advances
 		if cur != nil && !cur.Conditional {
 			return ErrNotConditional
 		}
@@ -4044,11 +4043,11 @@ func (ls *LocalStorage) DeleteMemory(ctx context.Context, scope, scopeID, key st
 			if err != nil {
 				return err
 			}
-			b, err := tx.CreateBucketIfNotExists([]byte(deletedRevisionsBucket))
+			b, err := tx.CreateBucketIfNotExists(deletedRevisionsBucket(scope))
 			if err != nil {
 				return fmt.Errorf("failed to keep the deleted revision: %w", err)
 			}
-			if err := b.Put(deletedRevisionKey(scope, boltKey), []byte(strconv.FormatInt(max(floor, cur.Revision), 10))); err != nil {
+			if err := b.Put([]byte(boltKey), []byte(strconv.FormatInt(max(floor, cur.Revision), 10))); err != nil {
 				return fmt.Errorf("failed to keep the deleted revision: %w", err)
 			}
 		}
