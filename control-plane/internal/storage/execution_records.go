@@ -548,8 +548,8 @@ func (ls *LocalStorage) QueryRunSummaries(ctx context.Context, filter types.Exec
 	}
 
 	if filter.HideScheduled {
-		// The dispatcher records the run it started on the trigger's event row.
-		where = append(where, "run_id NOT IN (SELECT dispatched_workflow_id FROM inbound_events WHERE source_name = 'cron')")
+		// The dispatcher records the run it started on the trigger's event row. A replay is someone's own run, so it stays.
+		where = append(where, "run_id NOT IN (SELECT dispatched_workflow_id FROM inbound_events WHERE source_name = 'cron' AND replay_of = '')")
 	}
 
 	whereClause := ""

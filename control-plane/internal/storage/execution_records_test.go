@@ -67,7 +67,7 @@ func TestQueryRunSummariesParsesTextTimestamps(t *testing.T) {
 func TestQueryRunSummariesHidesScheduledRuns(t *testing.T) {
 	ls, ctx := setupLocalStorage(t)
 	now := time.Now().UTC()
-	for _, run := range []string{"by-hand", "by-cron", "by-webhook"} {
+	for _, run := range []string{"by-hand", "by-cron", "by-webhook", "by-replay"} {
 		require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
 			ExecutionID: "exec-" + run, RunID: run, AgentNodeID: "node", NodeID: "node", ReasonerID: "foreman",
 			Status: types.ExecutionStatusSucceeded, StartedAt: now, CreatedAt: now, UpdatedAt: now,
@@ -83,6 +83,12 @@ func TestQueryRunSummariesHidesScheduledRuns(t *testing.T) {
 		}
 	}
 
+	// a scheduled event the operator replayed
+	require.NoError(t, ls.InsertInboundEvent(ctx, &types.InboundEvent{
+		ID: "event-replay", TriggerID: "trigger-cron", SourceName: "cron", Status: "replayed", ReceivedAt: now, ReplayOf: "event-cron",
+	}))
+	require.NoError(t, ls.SetInboundEventDispatchedWorkflow(ctx, "event-replay", "by-replay"))
+
 	list := func(hide bool) ([]string, int) {
 		rows, total, err := ls.QueryRunSummaries(ctx, types.ExecutionFilter{HideScheduled: hide})
 		require.NoError(t, err)
@@ -93,11 +99,11 @@ func TestQueryRunSummariesHidesScheduledRuns(t *testing.T) {
 		return ids, total
 	}
 	ids, total := list(true)
-	require.ElementsMatch(t, []string{"by-hand", "by-webhook"}, ids)
-	require.Equal(t, 2, total)
-	ids, total = list(false)
-	require.ElementsMatch(t, []string{"by-hand", "by-cron", "by-webhook"}, ids)
+	require.ElementsMatch(t, []string{"by-hand", "by-webhook", "by-replay"}, ids)
 	require.Equal(t, 3, total)
+	ids, total = list(false)
+	require.ElementsMatch(t, []string{"by-hand", "by-cron", "by-webhook", "by-replay"}, ids)
+	require.Equal(t, 4, total)
 }
 
 func TestExecutionRestartedAsPersistsAcrossBothLocalReadModels(t *testing.T) {
