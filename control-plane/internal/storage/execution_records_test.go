@@ -63,6 +63,43 @@ func TestQueryRunSummariesParsesTextTimestamps(t *testing.T) {
 	require.True(t, summary.LatestStarted.After(base), "latest started should be after the test base time")
 }
 
+// The foreman's ten-minute checks outnumber the runs a person cares about; the page and its count leave out cron runs only.
+func TestQueryRunSummariesHidesScheduledRuns(t *testing.T) {
+	ls, ctx := setupLocalStorage(t)
+	now := time.Now().UTC()
+	for _, run := range []string{"by-hand", "by-cron", "by-webhook"} {
+		require.NoError(t, ls.CreateExecutionRecord(ctx, &types.Execution{
+			ExecutionID: "exec-" + run, RunID: run, AgentNodeID: "node", NodeID: "node", ReasonerID: "foreman",
+			Status: types.ExecutionStatusSucceeded, StartedAt: now, CreatedAt: now, UpdatedAt: now,
+		}))
+	}
+	// an event that never started a run (dispatched_workflow_id stays empty) hides nothing
+	for source, run := range map[string]string{"cron": "by-cron", "stripe": "by-webhook", "github": ""} {
+		require.NoError(t, ls.InsertInboundEvent(ctx, &types.InboundEvent{
+			ID: "event-" + source, TriggerID: "trigger-" + source, SourceName: source, IdempotencyKey: source, Status: "received", ReceivedAt: now,
+		}))
+		if run != "" {
+			require.NoError(t, ls.SetInboundEventDispatchedWorkflow(ctx, "event-"+source, run))
+		}
+	}
+
+	list := func(hide bool) ([]string, int) {
+		rows, total, err := ls.QueryRunSummaries(ctx, types.ExecutionFilter{HideScheduled: hide})
+		require.NoError(t, err)
+		var ids []string
+		for _, r := range rows {
+			ids = append(ids, r.RunID)
+		}
+		return ids, total
+	}
+	ids, total := list(true)
+	require.ElementsMatch(t, []string{"by-hand", "by-webhook"}, ids)
+	require.Equal(t, 2, total)
+	ids, total = list(false)
+	require.ElementsMatch(t, []string{"by-hand", "by-cron", "by-webhook"}, ids)
+	require.Equal(t, 3, total)
+}
+
 func TestExecutionRestartedAsPersistsAcrossBothLocalReadModels(t *testing.T) {
 	ls, ctx := setupLocalStorage(t)
 	now := time.Now().UTC()

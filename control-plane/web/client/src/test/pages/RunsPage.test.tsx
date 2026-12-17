@@ -789,6 +789,29 @@ describe("RunsPage", () => {
     expect(screen.queryByText("beta")).not.toBeInTheDocument();
   });
 
+  it("hides scheduled runs until asked, and shows them for a ?search= link", async () => {
+    const user = userEvent.setup();
+    const view = render(<RunsPage />);
+    expect(useRunsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ hideScheduled: true }),
+    );
+
+    const toggle = screen.getByRole("button", { name: "Show scheduled" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(useRunsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ hideScheduled: false, page: 1 }),
+    );
+    view.unmount();
+
+    searchParamsState.value = new URLSearchParams("search=foreman");
+    render(<RunsPage />);
+    expect(useRunsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ search: "foreman", hideScheduled: false }),
+    );
+  });
+
   it("cancels pending debounce work when filters are cleared", () => {
     vi.useFakeTimers();
 

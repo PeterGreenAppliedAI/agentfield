@@ -193,6 +193,7 @@ func (h *WorkflowRunHandler) ListWorkflowRunsHandler(c *gin.Context) {
 	if search := strings.TrimSpace(c.Query("search")); search != "" {
 		filter.Search = &search
 	}
+	filter.HideScheduled = c.Query("hide_scheduled") == "true"
 
 	// Use the efficient aggregation method that scales to millions of nodes
 	runAggregations, totalRuns, err := h.storage.QueryRunSummaries(ctx, filter)

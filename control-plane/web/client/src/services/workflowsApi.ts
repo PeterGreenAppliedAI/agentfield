@@ -209,6 +209,10 @@ export async function getWorkflowsSummary(
     queryParams["search"] = normalizedFilters.search;
   }
 
+  if (filters.hideScheduled) {
+    queryParams["hide_scheduled"] = "true";
+  }
+
   const queryString = buildQueryString(queryParams);
   const url = `/workflow-runs${queryString ? `?${queryString}` : ""}`;
 

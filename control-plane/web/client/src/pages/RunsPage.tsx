@@ -814,6 +814,9 @@ export function RunsPage() {
   const initialSearch = searchParams.get("search") ?? "";
   const [search, setSearch] = useState(initialSearch);
   const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
+  // Runs a schedule started (the foreman's check every ten minutes) bury the rest, so they're hidden unless asked for.
+  // A ?search= link may point at a scheduled reasoner, so it shows them.
+  const [showScheduled, setShowScheduled] = useState(initialSearch !== "");
   const statusParam = searchParams.get("status");
 
   const statusFilterKey = useMemo(
@@ -891,12 +894,13 @@ export function RunsPage() {
       timeRange: timeRange === "all" ? undefined : timeRange,
       status: apiStatus,
       search: debouncedSearch || undefined,
+      hideScheduled: !showScheduled,
       page,
       pageSize,
       sortBy,
       sortOrder,
     }),
-    [timeRange, apiStatus, debouncedSearch, page, pageSize, sortBy, sortOrder],
+    [timeRange, apiStatus, debouncedSearch, showScheduled, page, pageSize, sortBy, sortOrder],
   );
 
   const { data, isLoading, isFetching, isError, error } = useRuns(filters);
@@ -940,6 +944,7 @@ export function RunsPage() {
     setTimeRange("all");
     setSelectedStatuses(new Set());
     setShowGoldenOnly(false);
+    setShowScheduled(false);
     setSearch("");
     setDebouncedSearch("");
     setSelected(new Set());
@@ -1081,6 +1086,19 @@ export function RunsPage() {
                 aria-hidden
               />
               Golden
+            </Button>
+            <Button
+              type="button"
+              variant={showScheduled ? "secondary" : "outline"}
+              size="sm"
+              className="h-8"
+              aria-pressed={showScheduled}
+              onClick={() => {
+                setShowScheduled((value) => !value);
+                setPage(1);
+              }}
+            >
+              Show scheduled
             </Button>
           </div>
 

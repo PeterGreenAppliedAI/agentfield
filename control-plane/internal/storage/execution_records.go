@@ -547,6 +547,11 @@ func (ls *LocalStorage) QueryRunSummaries(ctx context.Context, filter types.Exec
 		args = append(args, searchTerm, searchTerm, searchTerm, searchTerm, searchTerm)
 	}
 
+	if filter.HideScheduled {
+		// The dispatcher records the run it started on the trigger's event row.
+		where = append(where, "run_id NOT IN (SELECT dispatched_workflow_id FROM inbound_events WHERE source_name = 'cron')")
+	}
+
 	whereClause := ""
 	if len(where) > 0 {
 		whereClause = " WHERE " + strings.Join(where, " AND ")

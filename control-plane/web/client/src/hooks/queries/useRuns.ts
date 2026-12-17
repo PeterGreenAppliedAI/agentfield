@@ -13,6 +13,8 @@ export interface RunsFilters {
   session?: string;
   actor?: string;
   workflow?: string;
+  /** Leave out runs a schedule started (the server filters, so paging and counts agree). */
+  hideScheduled?: boolean;
   sortBy?: string;
   sortOrder?: "asc" | "desc";
   /** When set, polls the runs list (e.g. dashboard while workflows are active). */
@@ -30,6 +32,7 @@ export function useRuns(filters: RunsFilters = {}) {
     session,
     actor,
     workflow,
+    hideScheduled,
     sortBy = "latest_activity",
     sortOrder = "desc",
     refetchInterval: explicitRefetch,
@@ -59,6 +62,7 @@ export function useRuns(filters: RunsFilters = {}) {
           ...(session ? { session } : {}),
           ...(actor ? { actor_id: actor } : {}),
           ...(workflow ? { workflow } : {}),
+          ...(hideScheduled ? { hideScheduled } : {}),
         },
         page,
         pageSize,

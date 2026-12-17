@@ -83,6 +83,9 @@ type ExecutionFilter struct {
 	// counts), ActiveOnly filters whole runs after aggregation, so a run's
 	// status_counts stay complete. Only honored by QueryRunSummaries.
 	ActiveOnly bool
+	// HideScheduled leaves out runs a schedule (a cron trigger) started. Only
+	// honored by QueryRunSummaries.
+	HideScheduled bool
 }
 
 // ExecutionDAGEdge captures a parent→child relationship inside a run. The UI uses

@@ -109,6 +109,7 @@ export interface ExecutionViewFilters {
   session?: string;
   timeRange?: string;
   search?: string;
+  hideScheduled?: boolean;
 }
 
 export interface WorkflowsResponse {

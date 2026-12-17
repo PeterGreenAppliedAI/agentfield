@@ -280,6 +280,7 @@ func TestWorkflowRunHandlerAdditionalCoverage(t *testing.T) {
 				require.Equal(t, "actor-1", *filter.ActorID)
 				require.NotNil(t, filter.Search)
 				require.Equal(t, "planner", *filter.Search)
+				require.True(t, filter.HideScheduled)
 				require.NotNil(t, filter.StartTime)
 				require.Equal(t, time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC), *filter.StartTime)
 
@@ -305,7 +306,7 @@ func TestWorkflowRunHandlerAdditionalCoverage(t *testing.T) {
 		router.GET("/api/ui/v1/workflow-runs", NewWorkflowRunHandler(store).ListWorkflowRunsHandler)
 
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/api/ui/v1/workflow-runs?page=2&page_size=2&sort_by=bogus&sort_order=asc&run_id=run-1&status=paused&session_id=session-1&actor_id=actor-1&since=2026-04-01T10:00:00Z&search=planner", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/ui/v1/workflow-runs?page=2&page_size=2&sort_by=bogus&sort_order=asc&run_id=run-1&status=paused&session_id=session-1&actor_id=actor-1&since=2026-04-01T10:00:00Z&search=planner&hide_scheduled=true", nil)
 		router.ServeHTTP(rec, req)
 
 		require.Equal(t, http.StatusOK, rec.Code)

@@ -89,6 +89,7 @@ describe("workflowsApi", () => {
         session: "session-1",
         timeRange: "24h",
         search: "planner",
+        hideScheduled: true,
       },
       2,
       5,
@@ -122,6 +123,7 @@ describe("workflowsApi", () => {
     expect(parsed.searchParams.get("session_id")).toBe("session-1");
     expect(parsed.searchParams.get("since")).toBe("2026-04-06T12:00:00.000Z");
     expect(parsed.searchParams.get("search")).toBe("planner");
+    expect(parsed.searchParams.get("hide_scheduled")).toBe("true");
     expect(new Headers(init.headers).get("X-API-Key")).toBe("secret");
   });
 
