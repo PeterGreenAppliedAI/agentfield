@@ -280,6 +280,8 @@ describe("BacklogPage", () => {
       "Stage: MVP, from your setting (no approved RELEASE.md on main; its card is waiting for you)",
     );
     expect(stageLine({ error: "main couldn't be read" })).toBe("Stage unknown: main couldn't be read");
+    // Astra, package 3 recheck #13: no contract and no triage with the setting since: the stage isn't claimed
+    expect(stageLine({ state: "none" })).toBe("Stage: known after the next triage (no approved RELEASE.md on main)");
     // Astra, package 3 #8: not yet judged for the stage is neither a blocker nor "not blocking"
     const moved = [{ release: "blocks" }, { pending: true, severity: "high" }, { release: "unknown" }, { severity: "low" }] as Workstream[];
     expect(blockerLine(moved)).toBe("1 release blocker · 1 other, not blocking · 2 not yet judged for this stage");

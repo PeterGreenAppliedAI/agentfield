@@ -101,8 +101,9 @@ export function bandOf(w: Workstream): string {
 export function stageLine(r?: ReleaseLine): string {
   if (!r) return "";
   if (r.error) return `Stage unknown: ${r.error}`;
-  const name = r.stage ? STAGE_NAME[r.stage] || r.stage : "not set";
+  const name = r.stage ? STAGE_NAME[r.stage] || r.stage : "";
   if (r.from === "RELEASE.md") return `Stage: ${name}, from the approved RELEASE.md`;
+  if (!name) return `Stage: known after the next triage (no approved RELEASE.md on main${r.waiting ? "; its card is waiting for you" : ""})`;
   return `Stage: ${name}, from your setting (no approved RELEASE.md on main${r.waiting ? "; its card is waiting for you" : ""})`;
 }
 
