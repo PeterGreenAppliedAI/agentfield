@@ -280,6 +280,11 @@ describe("BacklogPage", () => {
       "Stage: MVP, from your setting (no approved RELEASE.md on main; its card is waiting for you)",
     );
     expect(stageLine({ error: "main couldn't be read" })).toBe("Stage unknown: main couldn't be read");
+    // Astra, package 3 #8: not yet judged for the stage is neither a blocker nor "not blocking"
+    const moved = [{ release: "blocks" }, { pending: true, severity: "high" }, { release: "unknown" }, { severity: "low" }] as Workstream[];
+    expect(blockerLine(moved)).toBe("1 release blocker · 1 other, not blocking · 2 not yet judged for this stage");
+    expect(moved.map(groupOf)).toEqual(["Release blockers", "Not yet judged for this stage", "Not yet judged for this stage", "Low, not blocking"]);
+    expect(narrow([...moved].reverse().map((w, i) => ({ ...w, issue: i + 1 })), { q: "", category: ANY, severity: ANY, size: ANY, blocks: false, sort: "items" }).map((w) => w.issue)).toEqual([4, 2, 3, 1]);
   });
 
   it("leads with the release blockers, groups the rest by severity and tags a best guess", async () => {

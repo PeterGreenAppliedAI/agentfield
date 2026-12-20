@@ -40,6 +40,7 @@ export type Workstream = {
   why?: string;
   release?: string; // "blocks" when it blocks a release
   guess?: string; // package 3: why its classification is a best guess (none when the evidence settles it)
+  pending?: boolean; // package 3: a finding isn't judged for the repository's stage yet, so whether it blocks isn't known
 };
 
 // package 3 (the owner, 20 Dec 2026): the stage the repository is judged at, from its approved RELEASE.md or the owner's setting
@@ -72,14 +73,29 @@ export const STAGE_NAME: Record<string, string> = { prototype: "Prototype", mvp:
 /** The owner, 20 Dec 2026: "I understand that 4 are release blockers and the rest are". One line per repository. */
 export function blockerLine(ws: Workstream[]): string {
   const n = ws.filter((w) => w.release === "blocks").length;
-  const rest = ws.length - n;
-  return `${n} release blocker${n === 1 ? "" : "s"} · ${rest} other${rest === 1 ? "" : "s"}, not blocking`;
+  const p = ws.filter(isPending).length;
+  const rest = ws.length - n - p;
+  const pend = p ? ` · ${p} not yet judged for this stage` : "";
+  return `${n} release blocker${n === 1 ? "" : "s"} · ${rest} other${rest === 1 ? "" : "s"}, not blocking${pend}`;
 }
 
-/** The heading a workstream sits under in the factory's order: release blockers first, then by severity. */
+/** Not a blocker, and not known not to block: judged for another stage, or an UNKNOWN from before best guesses. */
+export function isPending(w: Workstream): boolean {
+  return w.release !== "blocks" && (Boolean(w.pending) || w.release === "unknown");
+}
+
+export const PENDING_GROUP = "Not yet judged for this stage";
+
+/** The heading a workstream sits under in the factory's order: release blockers first, then not yet judged, then by severity. */
 export function groupOf(w: Workstream): string {
   if (w.release === "blocks") return "Release blockers";
+  if (isPending(w)) return PENDING_GROUP;
   return w.severity ? `${w.severity[0].toUpperCase()}${w.severity.slice(1)}, not blocking` : "No severity yet, not blocking";
+}
+
+/** Under another sort: release blockers, then not yet judged, then the rest. */
+export function bandOf(w: Workstream): string {
+  return w.release === "blocks" ? "Release blockers" : isPending(w) ? PENDING_GROUP : "Not blocking";
 }
 
 export function stageLine(r?: ReleaseLine): string {
@@ -131,7 +147,8 @@ export function narrow(ws: Workstream[], v: View): Workstream[] {
     v.sort === "severity" ? order(SEVERITY_ORDER, w.severity) : v.sort === "size" ? order(SIZE_ORDER, w.size) : v.sort === "items" ? -(w.items || 0) : 0;
   // release blockers stay first whatever the sort (the owner, 20 Dec 2026); each sort orders within them and within the rest.
   // Rank is the factory's own order, which puts them first already.
-  const blocks = (w: Workstream): number => (v.sort !== "rank" && w.release !== "blocks" ? 1 : 0);
+  const band = ["Release blockers", PENDING_GROUP, "Not blocking"];
+  const blocks = (w: Workstream): number => (v.sort !== "rank" ? band.indexOf(bandOf(w)) : 0);
   return [...kept].sort((a, b) => blocks(a) - blocks(b) || key(a) - key(b) || (pos.get(a.issue) ?? 0) - (pos.get(b.issue) ?? 0));
 }
 
@@ -605,7 +622,7 @@ export function BacklogPage() {
                   const queued = !isStarted && started.length > 0;
                   // a heading where each group starts: in the factory's order, release blockers then each severity; under
                   // another sort, release blockers then the rest
-                  const groupIn = (x: Workstream) => (view.sort === "rank" ? groupOf(x) : x.release === "blocks" ? "Release blockers" : "Not blocking");
+                  const groupIn = (x: Workstream) => (view.sort === "rank" ? groupOf(x) : bandOf(x));
                   const group = groupIn(w);
                   const heading = group && (i === 0 || groupIn(list[i - 1]) !== group) ? group : "";
                   const count = heading ? list.filter((x) => groupIn(x) === group).length : 0;
@@ -641,6 +658,7 @@ export function BacklogPage() {
                           {w.size ? <Badge variant="secondary">{w.size}</Badge> : null}
                           {w.release === "blocks" ? <Badge variant="outline">Blocks a release</Badge> : null}
                           {w.guess ? <Badge variant="outline" title={w.guess}>Best guess</Badge> : null}
+                          {isPending(w) ? <Badge variant="outline">Not yet judged for this stage</Badge> : null}
                           {w.items ? (
                             <span className="text-xs text-muted-foreground">
                               {w.items} item{w.items === 1 ? "" : "s"}
