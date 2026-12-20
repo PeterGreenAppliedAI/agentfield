@@ -5,11 +5,13 @@
 // factory.start_workstream); the page keeps no state of its own beyond the repository picked.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
-import { ExternalLink, ListOrdered, Loader2, Play, RefreshCw } from "lucide-react";
+import { ExternalLink, ListOrdered, Loader2, Play, RefreshCw, Search, X } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,6 +38,7 @@ export type Workstream = {
   items?: number;
   reports?: number; // the items plus their repeats
   why?: string;
+  release?: string; // "blocks" when it blocks a release
 };
 
 export type TriageState = {
@@ -55,6 +58,62 @@ export type RepoBacklog = {
 const ALL = "__all__";
 const BACKLOG_KEY = "backlog/all"; // the factory's saved copy (AgentField Memory, global)
 const PICK_KEY = "devmesh.backlog.repo";
+const VIEW_KEY = "devmesh.backlog.view";
+
+// The owner, 20 Dec 2026: "there are so many workstreams in the backlog and there is no real way to sort through this to find
+// what I need". Search, filters and a sort over the list the factory already ranked; the page only narrows what it shows.
+export type View = { q: string; category: string; severity: string; size: string; blocks: boolean; sort: string };
+export const ANY = "any";
+export const NONE = "none"; // the field is empty
+const NO_VIEW: View = { q: "", category: ANY, severity: ANY, size: ANY, blocks: false, sort: "rank" };
+const SEVERITY_ORDER = ["critical", "high", "medium", "low"];
+const SIZE_ORDER = ["small", "medium", "large"];
+const SORTS: Record<string, string> = { rank: "Rank", severity: "Severity", size: "Smallest first", items: "Most items" };
+
+function order(list: string[], v?: string): number {
+  const i = list.indexOf(v || "");
+  return i < 0 ? list.length : i;
+}
+
+function matches(want: string, have?: string): boolean {
+  return want === ANY || (want === NONE ? !have : have === want);
+}
+
+/** The workstreams the view shows, in its order; ties keep the factory's rank. */
+export function narrow(ws: Workstream[], v: View): Workstream[] {
+  const q = v.q.trim().toLowerCase();
+  const num = q.replace(/^#/, "");
+  const kept = ws.filter(
+    (w) =>
+      matches(v.category, w.category) &&
+      matches(v.severity, w.severity) &&
+      matches(v.size, w.size) &&
+      (!v.blocks || w.release === "blocks") &&
+      (!q || (/^\d+$/.test(num) && String(w.issue) === num) || `${w.title} ${w.why || ""}`.toLowerCase().includes(q)),
+  );
+  const pos = new Map(ws.map((w, i) => [w.issue, i]));
+  const key = (w: Workstream): number =>
+    v.sort === "severity" ? order(SEVERITY_ORDER, w.severity) : v.sort === "size" ? order(SIZE_ORDER, w.size) : v.sort === "items" ? -(w.items || 0) : 0;
+  return [...kept].sort((a, b) => key(a) - key(b) || (pos.get(a.issue) ?? 0) - (pos.get(b.issue) ?? 0));
+}
+
+function readView(): View {
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY) || "{}") as Partial<View>;
+    // a saved value the page no longer offers would hide everything behind a filter that reads "Any"
+    const one = (x: unknown, known: string[]) => (typeof x === "string" && [ANY, NONE, ...known].includes(x) ? x : ANY);
+    return {
+      q: typeof v.q === "string" ? v.q : "",
+      category: one(v.category, Object.keys(CATEGORY_NAME)),
+      severity: one(v.severity, SEVERITY_ORDER),
+      size: one(v.size, SIZE_ORDER),
+      blocks: v.blocks === true,
+      sort: typeof v.sort === "string" && v.sort in SORTS ? v.sort : "rank",
+    };
+  } catch {
+    return NO_VIEW;
+  }
+}
 
 const serverUrl =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace("/api/ui/v1", "") || window.location.origin;
@@ -149,6 +208,17 @@ export function BacklogPage() {
   const [readAt, setReadAt] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [pick, setPick] = useState<string>(readPick);
+  const [view, setView] = useState<View>(readView);
+  const narrowed = view.q.trim() !== "" || view.category !== ANY || view.severity !== ANY || view.size !== ANY || view.blocks || view.sort !== "rank";
+  function change(next: Partial<View>) {
+    const v = { ...view, ...next };
+    setView(v);
+    try {
+      localStorage.setItem(VIEW_KEY, JSON.stringify(v));
+    } catch {
+      // a private window: the view just isn't remembered
+    }
+  }
   const [busy, setBusy] = useState<string | null>(null); // "triage:<repo>" or "start:<repo>#<n>"
   // one notice per repository, so a second repository's never hides the first one's run link (Astra, 8 Dec)
   const [notices, setNotices] = useState<Record<string, { text: string; runId?: string }>>({});
@@ -329,6 +399,36 @@ export function BacklogPage() {
         {!loading && readAt ? <span className="text-xs text-muted-foreground">Read from GitHub {since(readAt)}</span> : null}
       </div>
 
+      <div className="flex flex-wrap items-center gap-2" role="search" aria-label="Find workstreams">
+        <div className="relative w-[min(100%,20rem)]">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            className="h-8 pl-8"
+            placeholder="Search titles, or #number"
+            aria-label="Search workstreams"
+            value={view.q}
+            onChange={(e) => change({ q: e.target.value })}
+          />
+        </div>
+        <ViewSelect label="Category" value={view.category} onChange={(category) => change({ category })}
+          options={[[ANY, "Any category"], ...Object.entries(CATEGORY_NAME), [NONE, "No category"]]} />
+        <ViewSelect label="Severity" value={view.severity} onChange={(severity) => change({ severity })}
+          options={[[ANY, "Any severity"], ...SEVERITY_ORDER.map((s) => [s, s[0].toUpperCase() + s.slice(1)] as [string, string]), [NONE, "No severity"]]} />
+        <ViewSelect label="Size" value={view.size} onChange={(size) => change({ size })}
+          options={[[ANY, "Any size"], ...SIZE_ORDER.map((s) => [s, s[0].toUpperCase() + s.slice(1)] as [string, string]), [NONE, "No size"]]} />
+        <ViewSelect label="Sort" value={view.sort} onChange={(sort) => change({ sort })}
+          options={Object.entries(SORTS).map(([k, t]) => [k, `Sort: ${t}`] as [string, string])} />
+        <label className="flex items-center gap-2 text-sm">
+          <Switch checked={view.blocks} onCheckedChange={(blocks) => change({ blocks })} aria-label="Blocks a release only" />
+          Blocks a release
+        </label>
+        {narrowed ? (
+          <Button size="sm" variant="ghost" onClick={() => change(NO_VIEW)}>
+            <X /> Clear
+          </Button>
+        ) : null}
+      </div>
+
       {error ? (
         <Card className="border-destructive/40 p-4 text-sm">
           The backlog couldn't be read: {error}
@@ -351,12 +451,15 @@ export function BacklogPage() {
         const unknown = Boolean(t.error);
         const notice = notices[repo];
         const started = b.workstreams.filter((w) => w.state === "started");
+        const list = narrow(b.workstreams, view);
+        const place = new Map(b.workstreams.map((w, i) => [w.issue, i + 1]));
         return (
           <section key={repo} className="flex flex-col gap-3" aria-label={`Backlog of ${repo}`}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="truncate text-base font-semibold">{repo}</h2>
                 <p className="text-xs text-muted-foreground">
+                  {narrowed ? `Showing ${list.length} of ` : ""}
                   {b.workstreams.length} workstream{b.workstreams.length === 1 ? "" : "s"}
                   {started.length ? ` · ${started.map((w) => `#${w.issue}`).join(", ")} started` : ""}
                   {t.last && !running ? ` · last triage ${lastTriage(t.last)}` : ""}
@@ -412,14 +515,18 @@ export function BacklogPage() {
               </Card>
             ) : null}
 
-            {b.workstreams.length > 0 ? (
+            {b.workstreams.length > 0 && list.length === 0 ? (
+              <Card className="p-4 text-sm text-muted-foreground">No workstream here matches the search and filters.</Card>
+            ) : null}
+
+            {list.length > 0 ? (
               <Card className="divide-y divide-border p-0">
-                {b.workstreams.map((w, k) => {
+                {list.map((w) => {
                   const isStarted = w.state === "started";
                   const queued = !isStarted && started.length > 0;
                   return (
                     <div key={w.issue} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:gap-4">
-                      <div className="w-8 shrink-0 font-mono text-sm tabular-nums text-muted-foreground">{w.rank < 99999 ? w.rank : k + 1}</div>
+                      <div className="w-8 shrink-0 font-mono text-sm tabular-nums text-muted-foreground">{w.rank < 99999 ? w.rank : place.get(w.issue)}</div>
                       <div className="min-w-0 flex-1">
                         <a
                           href={w.url}
@@ -440,6 +547,7 @@ export function BacklogPage() {
                             </Badge>
                           ) : null}
                           {w.size ? <Badge variant="secondary">{w.size}</Badge> : null}
+                          {w.release === "blocks" ? <Badge variant="outline">Blocks a release</Badge> : null}
                           {w.items ? (
                             <span className="text-xs text-muted-foreground">
                               {w.items} item{w.items === 1 ? "" : "s"}
@@ -500,5 +608,23 @@ export function BacklogPage() {
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  );
+}
+
+function ViewSelect({ label, value, options, onChange }: { label: string; value: string; options: [string, string][]; onChange: (v: string) => void }) {
+  const known = options.some(([k]) => k === value);
+  return (
+    <Select value={known ? value : options[0][0]} onValueChange={onChange}>
+      <SelectTrigger className="h-8 w-auto min-w-[9rem]" aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map(([k, t]) => (
+          <SelectItem key={k} value={k}>
+            {t}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }

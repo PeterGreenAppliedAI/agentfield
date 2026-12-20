@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/services/api", () => ({ getGlobalApiKey: () => "api-key" }));
 
-import { BacklogPage, lastTriage, normaliseBacklog } from "@/pages/BacklogPage";
+import { ANY, BacklogPage, lastTriage, narrow, NONE, normaliseBacklog, type View, type Workstream } from "@/pages/BacklogPage";
 
 const REPO = "o/app";
 const OTHER = "o/tool";
@@ -202,5 +202,60 @@ describe("BacklogPage", () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("node offline", { status: 503 })));
     renderPage();
     expect(await screen.findByText(/The backlog couldn't be read: node offline/)).toBeInTheDocument();
+  });
+
+  // The owner, 20 Dec 2026: no real way to sort through a long backlog to find what they need.
+  const all: View = { q: "", category: ANY, severity: ANY, size: ANY, blocks: false, sort: "rank" };
+  const ws = (n: number, w: Partial<Workstream>): Workstream => ({ issue: n, title: `t${n}`, rank: n, category: "", severity: "", state: "waiting", url: "", ...w });
+  const list = [
+    ws(1, { title: "Timer replacement", category: "function", severity: "high", size: "medium", items: 2 }),
+    ws(2, { title: "Phone layout", category: "presentation", severity: "critical", size: "large", items: 1, release: "blocks" }),
+    ws(3, { title: "Test reader", category: "code-health", severity: "low", size: "small", items: 5, why: "blank lines in pre-line text" }),
+    ws(4, { title: "Untriaged" }),
+  ];
+  const ids = (v: Partial<View>) => narrow(list, { ...all, ...v }).map((w) => w.issue);
+
+  it("narrows the list by search, category, severity, size and release, and sorts it, ties by rank", () => {
+    expect(ids({})).toEqual([1, 2, 3, 4]);
+    expect(ids({ q: "PHONE" })).toEqual([2]);
+    expect(ids({ q: "pre-line" })).toEqual([3]); // the why text too
+    expect(ids({ q: "#3" })).toEqual([3]);
+    expect(ids({ q: "3" })).toEqual([3]);
+    expect(ids({ category: "function" })).toEqual([1]);
+    expect(ids({ category: NONE })).toEqual([4]);
+    expect(ids({ severity: "critical" })).toEqual([2]);
+    expect(ids({ severity: NONE, size: NONE })).toEqual([4]);
+    expect(ids({ blocks: true })).toEqual([2]);
+    expect(ids({ sort: "severity" })).toEqual([2, 1, 3, 4]);
+    expect(ids({ sort: "size" })).toEqual([3, 1, 2, 4]);
+    expect(ids({ sort: "items" })).toEqual([3, 1, 2, 4]);
+    expect(ids({ category: "code-health", severity: "high" })).toEqual([]);
+    expect(list.map((w) => w.issue)).toEqual([1, 2, 3, 4]); // the factory's list isn't reordered
+  });
+
+  it("searches and filters on the page, says how many it shows, remembers the view and clears it", async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderPage();
+    const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
+    await user.type(screen.getByRole("textbox", { name: "Search workstreams" }), "archived");
+    await waitFor(() => expect(within(app).queryByText("Phone layout works")).not.toBeInTheDocument());
+    expect(within(app).getByText("Search finds archived records")).toBeInTheDocument();
+    expect(within(app).getByText(/Showing 1 of/)).toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Search workstreams" }), " nothing like this");
+    expect(await within(app).findByText("No workstream here matches the search and filters.")).toBeInTheDocument();
+    unmount();
+    renderPage(); // remembered
+    expect(await screen.findByDisplayValue("archived nothing like this")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Clear/ }));
+    expect(await screen.findByText("Phone layout works")).toBeInTheDocument();
+    expect(screen.getByText("Search finds archived records")).toBeInTheDocument();
+    expect(screen.queryByText(/Showing/)).not.toBeInTheDocument();
+  });
+
+  it("ignores a saved filter the page no longer offers", async () => {
+    localStorage.setItem("devmesh.backlog.view", JSON.stringify({ category: "retired", severity: 7, sort: "random" }));
+    renderPage();
+    expect(await screen.findByText("Phone layout works")).toBeInTheDocument();
+    expect(screen.getByText("Search finds archived records")).toBeInTheDocument();
   });
 });
