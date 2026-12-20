@@ -230,6 +230,9 @@ describe("BacklogPage", () => {
     expect(ids({ sort: "size" })).toEqual([3, 1, 2, 4]);
     expect(ids({ sort: "items" })).toEqual([3, 1, 2, 4]);
     expect(ids({ category: "code-health", severity: "high" })).toEqual([]);
+    // ties keep the factory's order: 4 and 5 share a severity, 5 ranked first
+    const tied = [ws(5, { severity: "high" }), ws(4, { severity: "high" }), ws(6, { severity: "critical" })];
+    expect(narrow(tied, { ...all, sort: "severity" }).map((w) => w.issue)).toEqual([6, 5, 4]);
     expect(list.map((w) => w.issue)).toEqual([1, 2, 3, 4]); // the factory's list isn't reordered
   });
 
@@ -249,13 +252,26 @@ describe("BacklogPage", () => {
     await user.click(screen.getByRole("button", { name: /Clear/ }));
     expect(await screen.findByText("Phone layout works")).toBeInTheDocument();
     expect(screen.getByText("Search finds archived records")).toBeInTheDocument();
-    expect(screen.queryByText(/Showing/)).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: `Backlog of ${REPO}` })).getByText(/Showing 2 of 2 workstreams/)).toBeInTheDocument();
+  });
+
+  it("still names a started workstream a filter hides, and Start acts on the row shown", async () => {
+    startedNow = true;
+    const user = userEvent.setup();
+    renderPage();
+    const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
+    await user.type(screen.getByRole("textbox", { name: "Search workstreams" }), "#302");
+    await waitFor(() => expect(within(app).queryByText("Phone layout works")).not.toBeInTheDocument());
+    expect(within(app).getByText(/#301 started/)).toBeInTheDocument();
+    await user.click(within(app).getByRole("button", { name: "Queue #302" }));
+    expect(await screen.findByText("Queue #302?")).toBeInTheDocument();
   });
 
   it("ignores a saved filter the page no longer offers", async () => {
-    localStorage.setItem("devmesh.backlog.view", JSON.stringify({ category: "retired", severity: 7, sort: "random" }));
+    localStorage.setItem("devmesh.backlog.view", JSON.stringify({ category: "retired", severity: 7, sort: "constructor" }));
     renderPage();
     expect(await screen.findByText("Phone layout works")).toBeInTheDocument();
     expect(screen.getByText("Search finds archived records")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Clear/ })).not.toBeInTheDocument();
   });
 });

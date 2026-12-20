@@ -108,7 +108,7 @@ function readView(): View {
       severity: one(v.severity, SEVERITY_ORDER),
       size: one(v.size, SIZE_ORDER),
       blocks: v.blocks === true,
-      sort: typeof v.sort === "string" && v.sort in SORTS ? v.sort : "rank",
+      sort: typeof v.sort === "string" && Object.prototype.hasOwnProperty.call(SORTS, v.sort) ? v.sort : "rank",
     };
   } catch {
     return NO_VIEW;
@@ -459,8 +459,7 @@ export function BacklogPage() {
               <div className="min-w-0">
                 <h2 className="truncate text-base font-semibold">{repo}</h2>
                 <p className="text-xs text-muted-foreground">
-                  {narrowed ? `Showing ${list.length} of ` : ""}
-                  {b.workstreams.length} workstream{b.workstreams.length === 1 ? "" : "s"}
+                  Showing {list.length} of {b.workstreams.length} workstream{b.workstreams.length === 1 ? "" : "s"}
                   {started.length ? ` · ${started.map((w) => `#${w.issue}`).join(", ")} started` : ""}
                   {t.last && !running ? ` · last triage ${lastTriage(t.last)}` : ""}
                 </p>
