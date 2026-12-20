@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/services/api", () => ({ getGlobalApiKey: () => "api-key" }));
 
-import { ANY, BacklogPage, lastTriage, narrow, NONE, normaliseBacklog, type View, type Workstream } from "@/pages/BacklogPage";
+import { ANY, BacklogPage, blockerLine, groupOf, lastTriage, narrow, NONE, normaliseBacklog, stageLine, type View, type Workstream } from "@/pages/BacklogPage";
 
 const REPO = "o/app";
 const OTHER = "o/tool";
@@ -14,9 +14,10 @@ function backlog(started = false) {
   return {
     [REPO]: {
       triage: { first_approved: true, last: "2026-12-08T05:00:00Z: 2 of 2 workstreams filed, 0 reranked" },
+      release: { stage: "mvp", from: "RELEASE.md", state: "in force" },
       workstreams: [
-        { issue: 301, title: "Phone layout works", rank: 1, category: "presentation", severity: "critical", state: started ? "started" : "waiting", url: "https://github.com/o/app/issues/301", size: "small", items: 4, reports: 9, why: "Pages overflow on phones." },
-        { issue: 302, title: "Search finds archived records", rank: 2, category: "function", severity: "high", state: "waiting", url: "https://github.com/o/app/issues/302", size: "medium", items: 2 },
+        { issue: 301, title: "Phone layout works", rank: 1, category: "presentation", severity: "critical", state: started ? "started" : "waiting", url: "https://github.com/o/app/issues/301", size: "small", items: 4, reports: 9, why: "Pages overflow on phones.", release: "blocks" },
+        { issue: 302, title: "Search finds archived records", rank: 2, category: "function", severity: "high", state: "waiting", url: "https://github.com/o/app/issues/302", size: "medium", items: 2, guess: "severity guessed: no reproduction" },
       ],
     },
     [OTHER]: { triage: { first_approved: false, running_since: new Date().toISOString(), run_id: "run_tri" }, workstreams: [] },
@@ -61,6 +62,7 @@ beforeEach(() => {
       out = { status: "succeeded", result: { started: body.input.issue } };
     }
     if (url.endsWith("/api/v1/execute/async/factory.triage")) out = { status: "queued", run_id: "run_new", execution_id: "exec_new" };
+    if (url.endsWith("/api/v1/execute/async/factory.release_contract")) out = { status: "queued", run_id: "run_rel", execution_id: "exec_rel" };
     return new Response(JSON.stringify(out), { status: 200 });
   }));
 });
@@ -227,8 +229,9 @@ describe("BacklogPage", () => {
     expect(ids({ severity: NONE, size: NONE })).toEqual([4]);
     expect(ids({ blocks: true })).toEqual([2]);
     expect(ids({ sort: "severity" })).toEqual([2, 1, 3, 4]);
-    expect(ids({ sort: "size" })).toEqual([3, 1, 2, 4]);
-    expect(ids({ sort: "items" })).toEqual([3, 1, 2, 4]);
+    // release blockers (2) stay first whatever the sort (the owner, 20 Dec): each sort orders within them and the rest
+    expect(ids({ sort: "size" })).toEqual([2, 3, 1, 4]);
+    expect(ids({ sort: "items" })).toEqual([2, 3, 1, 4]);
     expect(ids({ category: "code-health", severity: "high" })).toEqual([]);
     // ties keep the factory's order: 4 and 5 share a severity, 5 ranked first
     const tied = [ws(5, { severity: "high" }), ws(4, { severity: "high" }), ws(6, { severity: "critical" })];
@@ -265,6 +268,55 @@ describe("BacklogPage", () => {
     expect(within(app).getByText(/#301 started/)).toBeInTheDocument();
     await user.click(within(app).getByRole("button", { name: "Queue #302" }));
     expect(await screen.findByText("Queue #302?")).toBeInTheDocument();
+  });
+
+  it("says plainly how many block the release, and the stage and where it comes from", () => {
+    const ws = [{ release: "blocks" }, { release: "blocks", severity: "high" }, { severity: "low" }, {}] as Workstream[];
+    expect(blockerLine(ws)).toBe("2 release blockers · 2 others, not blocking");
+    expect(blockerLine([{ release: "blocks" }] as Workstream[])).toBe("1 release blocker · 0 others, not blocking");
+    expect(ws.map(groupOf)).toEqual(["Release blockers", "Release blockers", "Low, not blocking", "No severity yet, not blocking"]);
+    expect(stageLine({ stage: "beta", from: "RELEASE.md" })).toBe("Stage: Beta, from the approved RELEASE.md");
+    expect(stageLine({ stage: "mvp", from: "setting", state: "none", waiting: true })).toBe(
+      "Stage: MVP, from your setting (no approved RELEASE.md on main; its card is waiting for you)",
+    );
+    expect(stageLine({ error: "main couldn't be read" })).toBe("Stage unknown: main couldn't be read");
+  });
+
+  it("leads with the release blockers, groups the rest by severity and tags a best guess", async () => {
+    renderPage();
+    const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
+    expect(await within(app).findByText("1 release blocker · 1 other, not blocking")).toBeInTheDocument();
+    expect(within(app).getByText("Stage: MVP, from the approved RELEASE.md")).toBeInTheDocument();
+    const headings = within(app).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+    expect(headings).toEqual(["Release blockers (1)", "High, not blocking (1)"]);
+    expect(within(app).getByText("Best guess")).toHaveAttribute("title", "severity guessed: no reproduction");
+    expect(within(app).getByText("Best guess: severity guessed: no reproduction")).toBeInTheDocument();
+  });
+
+  it("keeps the release blockers first and headed under another sort", async () => {
+    localStorage.setItem("devmesh.backlog.view", JSON.stringify({ sort: "items" }));
+    renderPage();
+    const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
+    await within(app).findByText("Phone layout works");
+    expect(within(app).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Release blockers (1)", "Not blocking (1)"]);
+  });
+
+  it("moves the stage only after it is confirmed, and says the stage changes only once approved and merged", async () => {
+    // jsdom has no pointer capture or scrolling, which the dropdown uses
+    Element.prototype.hasPointerCapture ??= () => false;
+    Element.prototype.releasePointerCapture ??= () => undefined;
+    Element.prototype.scrollIntoView ??= () => undefined;
+    const user = userEvent.setup();
+    renderPage();
+    const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
+    await user.click(within(app).getByRole("combobox", { name: `Move ${REPO} to another stage` }));
+    expect(screen.queryByRole("option", { name: "Move to MVP" })).not.toBeInTheDocument(); // it is at MVP already
+    await user.click(await screen.findByRole("option", { name: "Move to Beta" }));
+    expect(calls.some((c) => c.url.includes("release_contract"))).toBe(false);
+    await user.click(await screen.findByRole("button", { name: "Ask for the new RELEASE.md" }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/execute/async/factory.release_contract"))).toBe(true));
+    expect(calls.find((c) => c.url.endsWith("/factory.release_contract"))?.body.input).toEqual({ repo: REPO, stage: "beta" });
+    expect(await within(app).findByText(/The stage changes only once you approve it and merge its pull request/)).toBeInTheDocument();
   });
 
   it("ignores a saved filter the page no longer offers", async () => {

@@ -39,6 +39,16 @@ export type Workstream = {
   reports?: number; // the items plus their repeats
   why?: string;
   release?: string; // "blocks" when it blocks a release
+  guess?: string; // package 3: why its classification is a best guess (none when the evidence settles it)
+};
+
+// package 3 (the owner, 20 Dec 2026): the stage the repository is judged at, from its approved RELEASE.md or the owner's setting
+export type ReleaseLine = {
+  stage?: string;
+  from?: string; // "RELEASE.md" (approved and on main) or "setting" (no release contract in force)
+  state?: string; // in force, none, not approved
+  waiting?: boolean; // a release card is open
+  error?: string;
 };
 
 export type TriageState = {
@@ -52,8 +62,33 @@ export type TriageState = {
 export type RepoBacklog = {
   workstreams: Workstream[];
   triage?: TriageState;
+  release?: ReleaseLine;
   error?: string;
 };
+
+export const STAGES = ["prototype", "mvp", "beta", "production"];
+export const STAGE_NAME: Record<string, string> = { prototype: "Prototype", mvp: "MVP", beta: "Beta", production: "Production" };
+
+/** The owner, 20 Dec 2026: "I understand that 4 are release blockers and the rest are". One line per repository. */
+export function blockerLine(ws: Workstream[]): string {
+  const n = ws.filter((w) => w.release === "blocks").length;
+  const rest = ws.length - n;
+  return `${n} release blocker${n === 1 ? "" : "s"} · ${rest} other${rest === 1 ? "" : "s"}, not blocking`;
+}
+
+/** The heading a workstream sits under in the factory's order: release blockers first, then by severity. */
+export function groupOf(w: Workstream): string {
+  if (w.release === "blocks") return "Release blockers";
+  return w.severity ? `${w.severity[0].toUpperCase()}${w.severity.slice(1)}, not blocking` : "No severity yet, not blocking";
+}
+
+export function stageLine(r?: ReleaseLine): string {
+  if (!r) return "";
+  if (r.error) return `Stage unknown: ${r.error}`;
+  const name = r.stage ? STAGE_NAME[r.stage] || r.stage : "not set";
+  if (r.from === "RELEASE.md") return `Stage: ${name}, from the approved RELEASE.md`;
+  return `Stage: ${name}, from your setting (no approved RELEASE.md on main${r.waiting ? "; its card is waiting for you" : ""})`;
+}
 
 const ALL = "__all__";
 const BACKLOG_KEY = "backlog/all"; // the factory's saved copy (AgentField Memory, global)
@@ -94,7 +129,10 @@ export function narrow(ws: Workstream[], v: View): Workstream[] {
   const pos = new Map(ws.map((w, i) => [w.issue, i]));
   const key = (w: Workstream): number =>
     v.sort === "severity" ? order(SEVERITY_ORDER, w.severity) : v.sort === "size" ? order(SIZE_ORDER, w.size) : v.sort === "items" ? -(w.items || 0) : 0;
-  return [...kept].sort((a, b) => key(a) - key(b) || (pos.get(a.issue) ?? 0) - (pos.get(b.issue) ?? 0));
+  // release blockers stay first whatever the sort (the owner, 20 Dec 2026); each sort orders within them and within the rest.
+  // Rank is the factory's own order, which puts them first already.
+  const blocks = (w: Workstream): number => (v.sort !== "rank" && w.release !== "blocks" ? 1 : 0);
+  return [...kept].sort((a, b) => blocks(a) - blocks(b) || key(a) - key(b) || (pos.get(a.issue) ?? 0) - (pos.get(b.issue) ?? 0));
 }
 
 function readView(): View {
@@ -232,6 +270,7 @@ export function BacklogPage() {
   }, []);
   const failedPolls = useRef<Record<string, number>>({});
   const [confirm, setConfirm] = useState<{ repo: string; ws: Workstream; queued: boolean } | null>(null);
+  const [move, setMove] = useState<{ repo: string; stage: string } | null>(null);
   // a triage this page started, followed until it ends (the factory's own mark can lag behind it)
   const [pending, setPending] = useState<Record<string, { executionId: string; runId?: string }>>({});
   const pendingRef = useRef(pending);
@@ -372,6 +411,25 @@ export function BacklogPage() {
     }
   }
 
+  async function moveStage(repo: string, stage: string) {
+    setBusy(`stage:${repo}`);
+    setNotice(repo, null);
+    try {
+      const res = await execute("factory.release_contract", { repo, stage }, true);
+      const runId = typeof res.run_id === "string" ? res.run_id : undefined;
+      if (typeof res.execution_id !== "string") throw new Error("the platform didn't say which run it started");
+      setNotice(repo, {
+        runId,
+        text: `Asked for a RELEASE.md at ${STAGE_NAME[stage] || stage}. Astra redrafts it (about 10-20 minutes), then a card shows you the exact file. The stage changes only once you approve it and merge its pull request.`,
+      });
+      await load();
+    } catch (e) {
+      setNotice(repo, { text: `The stage couldn't be moved: ${e instanceof Error ? e.message : String(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto">
       <PageHeader
@@ -458,16 +516,38 @@ export function BacklogPage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="truncate text-base font-semibold">{repo}</h2>
+                <p className="text-sm font-medium">{blockerLine(b.workstreams)}</p>
+                {b.release ? <p className="text-xs text-muted-foreground">{stageLine(b.release)}</p> : null}
                 <p className="text-xs text-muted-foreground">
                   Showing {list.length} of {b.workstreams.length} workstream{b.workstreams.length === 1 ? "" : "s"}
                   {started.length ? ` · ${started.map((w) => `#${w.issue}`).join(", ")} started` : ""}
                   {t.last && !running ? ` · last triage ${lastTriage(t.last)}` : ""}
                 </p>
               </div>
-              <Button size="sm" variant={b.workstreams.length ? "outline" : "default"} disabled={running || unknown || busy !== null} onClick={() => void triage(repo)}>
-                {busy === `triage:${repo}` ? <Loader2 className="animate-spin" /> : <ListOrdered />}
-                {running ? "Triage running" : "Triage"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {b.release && !b.release.error ? (
+                  <Select
+                    value=""
+                    disabled={busy !== null || Boolean(b.release.waiting)}
+                    onValueChange={(stage) => setMove({ repo, stage })}
+                  >
+                    <SelectTrigger className="h-8 w-auto min-w-[9rem]" aria-label={`Move ${repo} to another stage`}>
+                      <SelectValue placeholder={b.release.waiting ? "Release card waiting" : "Move stage…"} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {STAGES.filter((st) => st !== b.release?.stage || b.release?.from !== "RELEASE.md").map((st) => (
+                        <SelectItem key={st} value={st}>
+                          {`Move to ${STAGE_NAME[st]}`}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : null}
+                <Button size="sm" variant={b.workstreams.length ? "outline" : "default"} disabled={running || unknown || busy !== null} onClick={() => void triage(repo)}>
+                  {busy === `triage:${repo}` ? <Loader2 className="animate-spin" /> : <ListOrdered />}
+                  {running ? "Triage running" : "Triage"}
+                </Button>
+              </div>
             </div>
 
             {unknown ? (
@@ -520,11 +600,23 @@ export function BacklogPage() {
 
             {list.length > 0 ? (
               <Card className="divide-y divide-border p-0">
-                {list.map((w) => {
+                {list.map((w, i) => {
                   const isStarted = w.state === "started";
                   const queued = !isStarted && started.length > 0;
+                  // a heading where each group starts: in the factory's order, release blockers then each severity; under
+                  // another sort, release blockers then the rest
+                  const groupIn = (x: Workstream) => (view.sort === "rank" ? groupOf(x) : x.release === "blocks" ? "Release blockers" : "Not blocking");
+                  const group = groupIn(w);
+                  const heading = group && (i === 0 || groupIn(list[i - 1]) !== group) ? group : "";
+                  const count = heading ? list.filter((x) => groupIn(x) === group).length : 0;
                   return (
-                    <div key={w.issue} className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:gap-4">
+                    <div key={w.issue}>
+                    {heading ? (
+                      <h3 className="bg-muted/50 px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        {heading} ({count})
+                      </h3>
+                    ) : null}
+                    <div className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:gap-4">
                       <div className="w-8 shrink-0 font-mono text-sm tabular-nums text-muted-foreground">{w.rank < 99999 ? w.rank : place.get(w.issue)}</div>
                       <div className="min-w-0 flex-1">
                         <a
@@ -538,6 +630,7 @@ export function BacklogPage() {
                           </span>
                         </a>
                         {w.why ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{w.why}</p> : null}
+                        {w.guess ? <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">Best guess: {w.guess}</p> : null}
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           {w.category ? <Badge variant="outline">{CATEGORY_NAME[w.category] || w.category}</Badge> : null}
                           {w.severity ? (
@@ -547,6 +640,7 @@ export function BacklogPage() {
                           ) : null}
                           {w.size ? <Badge variant="secondary">{w.size}</Badge> : null}
                           {w.release === "blocks" ? <Badge variant="outline">Blocks a release</Badge> : null}
+                          {w.guess ? <Badge variant="outline" title={w.guess}>Best guess</Badge> : null}
                           {w.items ? (
                             <span className="text-xs text-muted-foreground">
                               {w.items} item{w.items === 1 ? "" : "s"}
@@ -571,6 +665,7 @@ export function BacklogPage() {
                         )}
                       </div>
                     </div>
+                    </div>
                   );
                 })}
               </Card>
@@ -578,6 +673,32 @@ export function BacklogPage() {
           </section>
         );
       })}
+
+      <AlertDialog open={move !== null} onOpenChange={(open) => (!open ? setMove(null) : undefined)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Move {move?.repo} to {STAGE_NAME[move?.stage || ""] || move?.stage}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Astra redrafts its RELEASE.md for that stage and a card shows you the exact file. Nothing changes until you approve
+              it and merge its pull request; then the next triage judges the backlog for the new stage.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const m = move;
+                setMove(null);
+                if (m) void moveStage(m.repo, m.stage);
+              }}
+            >
+              Ask for the new RELEASE.md
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={confirm !== null} onOpenChange={(open) => (!open ? setConfirm(null) : undefined)}>
         <AlertDialogContent>
