@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -72,7 +73,9 @@ function useSSEQuerySyncCore(): SSESyncContextValue {
       "execution_cancelled",
     ],
     autoReconnect: true,
-    maxReconnectAttempts: 3,
+    // DevMesh, 21 Dec 2026: never give up. With 3 tries (3, 6, 12 s) a server restart longer than ~21 s left every open
+    // tab's Runs list frozen until a reload; now it keeps trying, at most 30 s apart (useSSE's cap).
+    maxReconnectAttempts: Infinity,
     reconnectDelayMs: 3000,
     exponentialBackoff: true,
   });
@@ -164,6 +167,22 @@ function useSSEQuerySyncCore(): SSESyncContextValue {
     void queryClient.invalidateQueries({ queryKey: ["llm-health"] });
     void queryClient.invalidateQueries({ queryKey: ["queue-status"] });
   }, [queryClient]);
+
+  // DevMesh, 21 Dec 2026: events sent while the stream was down are lost, so when it comes back after a loss the live lists
+  // are read again once (not on the first connection: the pages are reading them then anyway).
+  const execWasConnected = useRef(false);
+  const execLost = useRef(false);
+  useEffect(() => {
+    if (execConnected) {
+      if (execLost.current) {
+        execLost.current = false;
+        refreshAllLiveQueries();
+      }
+      execWasConnected.current = true;
+    } else if (execWasConnected.current) {
+      execLost.current = true;
+    }
+  }, [execConnected, refreshAllLiveQueries]);
 
   return useMemo(
     () => ({

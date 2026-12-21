@@ -13,6 +13,8 @@ interface SSEOptions {
   reconnectDelayMs?: number;
   /** Whether to use exponential backoff for reconnection delays */
   exponentialBackoff?: boolean;
+  /** Longest wait between reconnection attempts (ms); backoff never grows past it (default 30000) */
+  maxReconnectDelayMs?: number;
   /** Custom event types to listen for */
   eventTypes?: string[];
   /** Callback for connection state changes */
@@ -64,6 +66,7 @@ export function useSSE<T = any>(
     maxReconnectAttempts = 5,
     reconnectDelayMs = 1000,
     exponentialBackoff = true,
+    maxReconnectDelayMs = 30_000,
     eventTypes = [],
     onConnectionChange,
     onError,
@@ -116,9 +119,13 @@ export function useSSE<T = any>(
         return { ...prev, reconnecting: false };
       }
 
-      const delay = exponentialBackoff
-        ? reconnectDelayMs * Math.pow(2, prev.reconnectAttempt)
-        : reconnectDelayMs;
+      // DevMesh, 21 Dec 2026: capped, so a stream that retries without limit waits at most this long between tries
+      const delay = Math.min(
+        exponentialBackoff
+          ? reconnectDelayMs * Math.pow(2, prev.reconnectAttempt)
+          : reconnectDelayMs,
+        maxReconnectDelayMs
+      );
 
       reconnectTimeoutRef.current = setTimeout(() => {
         if (mountedRef.current) {
@@ -132,7 +139,7 @@ export function useSSE<T = any>(
         reconnectAttempt: prev.reconnectAttempt + 1
       };
     });
-  }, [autoReconnect, url, maxReconnectAttempts, reconnectDelayMs, exponentialBackoff]);
+  }, [autoReconnect, url, maxReconnectAttempts, reconnectDelayMs, exponentialBackoff, maxReconnectDelayMs]);
 
   /**
    * Handle incoming SSE events

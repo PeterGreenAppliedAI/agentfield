@@ -248,6 +248,62 @@ describe("SSE hooks", () => {
     expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["queue-status"] });
   });
 
+  it("useSSE keeps retrying past its old limit with the wait capped (DevMesh, 21 Dec 2026)", async () => {
+    renderHook(() =>
+      useSSE("/stream", { maxReconnectAttempts: Infinity, reconnectDelayMs: 3000, exponentialBackoff: true })
+    );
+    MockEventSource.instances[0].emitOpen();
+    // the server goes away for longer than 3 + 6 + 12 s: every attempt fails
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        MockEventSource.instances.at(-1).emitError();
+      });
+      const wait = Math.min(3000 * 2 ** i, 30_000);
+      const before = MockEventSource.instances.length;
+      await act(async () => {
+        vi.advanceTimersByTime(wait - 1);
+      });
+      expect(MockEventSource.instances.length).toBe(before);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(MockEventSource.instances.length).toBe(before + 1);
+    }
+  });
+
+  it("useSSESync reads the live lists again when the execution stream comes back (DevMesh, 21 Dec 2026)", async () => {
+    const queryClient = new QueryClient();
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        <SSESyncProvider>{children}</SSESyncProvider>
+      </QueryClientProvider>
+    );
+    renderHook(() => useSSESync(), { wrapper });
+    const exec = () => MockEventSource.instances.filter((i) => i.url.includes("/api/ui/v1/executions/events")).at(-1);
+    await act(async () => {
+      exec().emitOpen();
+    });
+    expect(invalidateQueries).not.toHaveBeenCalled(); // the first connection reads nothing again
+    // down for longer than the old three tries (3 + 6 + 12 s): each failure is followed by a new try
+    const tries = MockEventSource.instances.length;
+    for (let i = 0; i < 4; i++) {
+      await act(async () => {
+        exec().emitError();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+    }
+    expect(MockEventSource.instances.length).toBe(tries + 4);
+    expect(invalidateQueries).not.toHaveBeenCalled();
+    await act(async () => {
+      exec().emitOpen();
+    });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["runs"] });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["dashboard-summary"] });
+  });
+
   it("useSSESync skips heartbeat-only invalidation", async () => {
     const queryClient = new QueryClient();
     const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
