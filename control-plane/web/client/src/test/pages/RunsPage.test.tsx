@@ -597,6 +597,20 @@ describe("RunsPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("reads the list on a schedule, and keeps it when one read fails (DevMesh, 22 Dec 2026)", () => {
+    useRunsMock.mockImplementation((filters?: Record<string, unknown>) => ({
+      data: buildRunsResult(filters),
+      isLoading: false,
+      isPlaceholderData: false,
+      isError: true,
+      error: new Error("timed out"),
+    }));
+    render(<RunsPage />);
+    expect(useRunsMock).toHaveBeenLastCalledWith(expect.objectContaining({ refetchInterval: 10_000 }));
+    expect(screen.getByText("alpha")).toBeInTheDocument();
+    expect(screen.queryByText("timed out")).not.toBeInTheDocument();
+  });
+
   it("renders rows, debounces search, filters by status, navigates on row click, and copies a run id", async () => {
     const user = userEvent.setup();
 
