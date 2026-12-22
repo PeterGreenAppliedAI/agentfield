@@ -40,8 +40,7 @@ export function useRuns(filters: RunsFilters = {}) {
 
   const refetchInterval = useMemo(() => {
     // Opt-in polling: callers must explicitly pass refetchInterval to auto-refresh.
-    // The dashboard passes an interval; list pages (/runs, /agents) get an explicit
-    // "Refresh" button instead. This preserves the live-data motion budget contract.
+    // The dashboard and the Runs page pass an interval.
     if (explicitRefetch === undefined) return false;
     if (typeof explicitRefetch === "number") {
       return execConnected ? explicitRefetch : Math.min(explicitRefetch, 5_000);
@@ -68,6 +67,7 @@ export function useRuns(filters: RunsFilters = {}) {
         pageSize,
         sortBy,
         sortOrder,
+        AbortSignal.timeout(8_000), // on a connection that went silent a read never ends, and no other starts (DevMesh, 22 Dec 2026)
       ),
   });
 }

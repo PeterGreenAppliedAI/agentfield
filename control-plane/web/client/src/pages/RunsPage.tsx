@@ -903,7 +903,10 @@ export function RunsPage() {
     [timeRange, apiStatus, debouncedSearch, showScheduled, page, pageSize, sortBy, sortOrder],
   );
 
-  const { data, isLoading, isFetching, isError, error } = useRuns(filters);
+  // DevMesh, 22 Dec 2026: also read every 10 s. The event stream alone froze the list whenever its connection went silent
+  // without closing (a sleeping laptop, a dropped tunnel). Only a page or filter still loading dims the table, not each read.
+  const { data, isLoading, isPlaceholderData, isError, error } = useRuns({ ...filters, refetchInterval: 10_000 });
+  const isFetching = isPlaceholderData;
 
   const pageRows = useMemo(() => data?.workflows ?? [], [data?.workflows]);
   const totalCount = data?.total_count ?? 0;
@@ -1234,7 +1237,7 @@ export function RunsPage() {
                     Loading runs…
                   </TableCell>
                 </TableRow>
-              ) : isError ? (
+              ) : isError && !data ? (
                 <TableRow>
                   <TableCell
                     colSpan={7}
