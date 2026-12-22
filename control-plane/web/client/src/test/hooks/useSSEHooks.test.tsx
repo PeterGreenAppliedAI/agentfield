@@ -290,6 +290,31 @@ describe("SSE hooks", () => {
     }
   });
 
+  it("useSSE gives up on a connection that neither opens nor fails, only when it retries without limit (Astra, 22 Dec 2026)", async () => {
+    for (const [max, opened] of [[Infinity, 2], [5, 1]] as const) {
+      MockEventSource.instances = [];
+      const { unmount } = renderHook(() => useSSE("/stream", { maxReconnectAttempts: max, reconnectDelayMs: 1000, exponentialBackoff: true }));
+      await act(async () => {
+        vi.advanceTimersByTime(30_000); // stuck connecting: treated as lost
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(MockEventSource.instances.length).toBe(opened);
+      if (max === Infinity) {
+        expect(MockEventSource.instances[0].close).toHaveBeenCalled();
+        await act(async () => {
+          MockEventSource.instances[1].emitOpen();
+        });
+        await act(async () => {
+          vi.advanceTimersByTime(120_000);
+        });
+        expect(MockEventSource.instances.length).toBe(2); // open: the wait is over
+      }
+      unmount();
+    }
+  });
+
   it("useSSESync reads the live lists again when the execution stream comes back (DevMesh, 21 Dec 2026)", async () => {
     const queryClient = new QueryClient();
     const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
