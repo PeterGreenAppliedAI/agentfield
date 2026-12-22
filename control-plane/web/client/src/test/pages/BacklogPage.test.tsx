@@ -30,7 +30,6 @@ let startedNow = false;
 let triageStatus = "running";
 let triageRecordError = "";
 let memorySaved = true;
-let unconfirmed = false;
 
 beforeEach(() => {
   calls = [];
@@ -38,7 +37,6 @@ beforeEach(() => {
   triageStatus = "running";
   triageRecordError = "";
   memorySaved = true;
-  unconfirmed = false;
   try {
     localStorage.clear();
   } catch {
@@ -50,10 +48,6 @@ beforeEach(() => {
     let out: unknown = {};
     const current = () => {
       const b = backlog(startedNow) as Record<string, { triage: Record<string, unknown> }>;
-      if (unconfirmed) {
-        const w = (b[REPO] as unknown as { workstreams: Workstream[] }).workstreams.find((x) => x.release === "blocks");
-        if (w) Object.assign(w, { unconfirmed: true, missing: "it needs a rendered page" });
-      }
       if (triageRecordError) b[REPO].triage = { error: triageRecordError };
       return b;
     };
@@ -304,24 +298,6 @@ describe("BacklogPage", () => {
     expect(headings).toEqual(["Release blockers (1)", "High, not blocking (1)"]);
     expect(within(app).getByText("Best guess")).toHaveAttribute("title", "severity guessed: no reproduction");
     expect(within(app).getByText("Best guess: severity guessed: no reproduction")).toBeInTheDocument();
-  });
-
-  it("keeps confirmed blockers apart from those that may block, whatever the sort", () => {
-    const ws = [{ issue: 1, release: "blocks" }, { issue: 2, release: "blocks", unconfirmed: true, items: 9 }, { issue: 3, pending: true }, { issue: 4, severity: "low", items: 20 }] as Workstream[];
-    expect(blockerLine(ws)).toBe("1 release blocker · 1 may block, not confirmed yet · 1 other, not blocking · 1 not yet judged for this stage");
-    expect(ws.map(groupOf)).toEqual(["Release blockers", "May block: the factory checks these itself when it is idle", "Not yet judged for this stage", "Low, not blocking"]);
-    const view = { q: "", category: ANY, severity: ANY, size: ANY, blocks: false, sort: "items" };
-    expect(narrow([...ws].reverse(), view).map((w) => w.issue)).toEqual([1, 2, 3, 4]);
-    expect(narrow(ws, { ...view, blocks: true }).map((w) => w.issue)).toEqual([1, 2]);
-  });
-
-  it("says a guessed blocker may block and what the last check couldn't tell, with nothing for the owner to press", async () => {
-    unconfirmed = true;
-    renderPage();
-    const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
-    expect(await within(app).findByText("May block a release")).toBeInTheDocument();
-    expect(within(app).getByText("Last check couldn't tell: it needs a rendered page")).toBeInTheDocument();
-    expect(within(app).queryByRole("button", { name: /Confirm/ })).toBeNull();
   });
 
   it("keeps the release blockers first and headed under another sort", async () => {
