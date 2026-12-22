@@ -204,6 +204,7 @@ export function useSSE<T = any>(
 
       eventSource.onopen = () => {
         if (!mountedRef.current) return;
+        clearReconnectTimeout();
         setState(prev => ({
           ...prev,
           connected: true,
@@ -217,6 +218,7 @@ export function useSSE<T = any>(
 
       eventSource.onerror = (error) => {
         if (!mountedRef.current) return;
+        clearReconnectTimeout();
         setState(prev => ({
           ...prev,
           connected: false,
@@ -237,6 +239,13 @@ export function useSSE<T = any>(
 
       eventSource.onmessage = (event) => handleEvent(event, 'message');
 
+      // A stream asked to retry without limit also gives up on a connection that neither opens nor fails (DevMesh, 22 Dec 2026)
+      if (maxReconnectAttempts === Infinity) {
+        reconnectTimeoutRef.current = setTimeout(() => {
+          eventSource.onerror?.(new Event('error'));
+        }, maxReconnectDelayMs);
+      }
+
       // Register custom event listeners
       eventTypes.forEach(eventType => {
         eventSource.addEventListener(eventType, (event) =>
@@ -252,7 +261,7 @@ export function useSSE<T = any>(
         lastError: error as Event
       }));
     }
-  }, [url, eventTypes, handleEvent, closeConnection, attemptReconnect, maxReconnectAttempts, onConnectionChange, onError]);
+  }, [url, eventTypes, handleEvent, closeConnection, clearReconnectTimeout, attemptReconnect, maxReconnectAttempts, maxReconnectDelayMs, onConnectionChange, onError]);
 
 
   /**
