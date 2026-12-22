@@ -17,7 +17,7 @@ function backlog(started = false) {
       release: { stage: "mvp", from: "RELEASE.md", state: "in force" },
       workstreams: [
         { issue: 301, title: "Phone layout works", rank: 1, category: "presentation", severity: "critical", state: started ? "started" : "waiting", url: "https://github.com/o/app/issues/301", size: "small", items: 4, reports: 9, why: "Pages overflow on phones.", release: "blocks" },
-        { issue: 302, title: "Search finds archived records", rank: 2, category: "function", severity: "high", state: "waiting", url: "https://github.com/o/app/issues/302", size: "medium", items: 2, guess: "severity guessed: no reproduction" },
+        { issue: 302, title: "Search finds archived records", rank: 2, category: "function", severity: "high", state: "waiting", url: "https://github.com/o/app/issues/302", size: "medium", items: 2, guess: "severity guessed: no reproduction", checked: "Checked 22 Dec: 2 couldn't tell" },
       ],
     },
     [OTHER]: { triage: { first_approved: false, running_since: new Date().toISOString(), run_id: "run_tri" }, workstreams: [] },
@@ -62,6 +62,7 @@ beforeEach(() => {
       out = { status: "succeeded", result: { started: body.input.issue } };
     }
     if (url.endsWith("/api/v1/execute/async/factory.triage")) out = { status: "queued", run_id: "run_new", execution_id: "exec_new" };
+    if (url.endsWith("/api/v1/execute/async/factory.backlog_check")) out = { status: "queued", run_id: "run_chk", execution_id: "exec_chk" };
     if (url.endsWith("/api/v1/execute/async/factory.release_contract")) out = { status: "queued", run_id: "run_rel", execution_id: "exec_rel" };
     return new Response(JSON.stringify(out), { status: 200 });
   }));
@@ -125,6 +126,26 @@ describe("BacklogPage", () => {
     await user.click(screen.getByRole("button", { name: "Queue #302" }));
     await user.click(await screen.findByRole("button", { name: "Queue it" }));
     expect(await screen.findByText(/Queued #302\. It starts by itself/)).toBeInTheDocument();
+  });
+
+  it("starts a check of one workstream, of the blockers, and of everything only after a question", async () => {
+    const user = userEvent.setup();
+    startedNow = true;
+    renderPage();
+    const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
+    expect(await within(app).findByText("Checked 22 Dec: 2 couldn't tell")).toBeInTheDocument();
+    expect(within(app).queryByRole("button", { name: "Check #301" })).toBeNull(); // started: it belongs to its goal
+    const sent = () => calls.filter((c) => c.url.endsWith("/execute/async/factory.backlog_check")).map((c) => c.body.input);
+    await user.click(within(app).getByRole("button", { name: "Check #302" }));
+    expect(await screen.findByText(/Check started/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open the run" })).toHaveAttribute("href", "/runs/run_chk");
+    await user.click(within(app).getByRole("button", { name: "Check blockers" }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    await waitFor(() => expect(within(app).getByRole("button", { name: "Check all" })).toBeEnabled()); // the last start ended
+    await user.click(await within(app).findByRole("button", { name: "Check all" }));
+    expect(sent()).toHaveLength(2);
+    await user.click(await screen.findByRole("button", { name: "Check all" })); // the question's own button: the page behind it is hidden
+    await waitFor(() => expect(sent()).toEqual([{ repo: REPO, issue: 302 }, { repo: REPO, scope: "blockers" }, { repo: REPO, scope: "all" }]));
   });
 
   it("refuses a confirmation that isn't for the issue started, and an array for a backlog", async () => {

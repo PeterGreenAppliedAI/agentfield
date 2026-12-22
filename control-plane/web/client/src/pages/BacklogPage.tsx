@@ -40,6 +40,7 @@ export type Workstream = {
   why?: string;
   release?: string; // "blocks" when it blocks a release
   guess?: string; // package 3: why its classification is a best guess (none when the evidence settles it)
+  checked?: string; // what the owner's last check of it said
   pending?: boolean; // package 3: a finding isn't judged for the repository's stage yet, so whether it blocks isn't known
 };
 
@@ -288,6 +289,7 @@ export function BacklogPage() {
   }, []);
   const failedPolls = useRef<Record<string, number>>({});
   const [confirm, setConfirm] = useState<{ repo: string; ws: Workstream; queued: boolean } | null>(null);
+  const [ask, setAsk] = useState<string | null>(null); // the repository whose whole backlog may be checked
   const [move, setMove] = useState<{ repo: string; stage: string } | null>(null);
   // a triage this page started, followed until it ends (the factory's own mark can lag behind it)
   const [pending, setPending] = useState<Record<string, { executionId: string; runId?: string }>>({});
@@ -429,6 +431,24 @@ export function BacklogPage() {
     }
   }
 
+  // the owner's check (22 Dec): Astra runs main's code and says what is still true; closing waits for the owner's card
+  async function check(repo: string, what: { issue?: number; scope?: "blockers" | "all" }) {
+    setBusy(`check:${repo}`);
+    setNotice(repo, null);
+    try {
+      const res = await execute("factory.backlog_check", { repo, ...what }, true);
+      if (typeof res.execution_id !== "string" || !res.execution_id) throw new Error("the platform didn't say which run it started");
+      setNotice(repo, {
+        runId: typeof res.run_id === "string" ? res.run_id : undefined,
+        text: "Check started. Astra runs the current code, ten findings at a time. If anything is no longer a problem, a card asks you before it is closed. Cancel the run to stop; the answers so far are kept.",
+      });
+    } catch (e) {
+      setNotice(repo, { text: `The check couldn't start: ${e instanceof Error ? e.message : String(e)}` });
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function moveStage(repo: string, stage: string) {
     setBusy(`stage:${repo}`);
     setNotice(repo, null);
@@ -561,6 +581,16 @@ export function BacklogPage() {
                     </SelectContent>
                   </Select>
                 ) : null}
+                {b.workstreams.length > 0 && !b.error ? (
+                  <>
+                    <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void check(repo, { scope: "blockers" })}>
+                      Check blockers
+                    </Button>
+                    <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setAsk(repo)}>
+                      Check all
+                    </Button>
+                  </>
+                ) : null}
                 <Button size="sm" variant={b.workstreams.length ? "outline" : "default"} disabled={running || unknown || busy !== null} onClick={() => void triage(repo)}>
                   {busy === `triage:${repo}` ? <Loader2 className="animate-spin" /> : <ListOrdered />}
                   {running ? "Triage running" : "Triage"}
@@ -649,6 +679,7 @@ export function BacklogPage() {
                         </a>
                         {w.why ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{w.why}</p> : null}
                         {w.guess ? <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">Best guess: {w.guess}</p> : null}
+                        {w.checked ? <p className="mt-0.5 text-xs text-muted-foreground">{w.checked}</p> : null}
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           {w.category ? <Badge variant="outline">{CATEGORY_NAME[w.category] || w.category}</Badge> : null}
                           {w.severity ? (
@@ -669,6 +700,11 @@ export function BacklogPage() {
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-2 sm:justify-end">
+                        {!isStarted ? (
+                          <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void check(repo, { issue: w.issue })} aria-label={`Check #${w.issue}`}>
+                            Check
+                          </Button>
+                        ) : null}
                         {isStarted ? (
                           <Badge variant="running">Started</Badge>
                         ) : (
@@ -692,6 +728,30 @@ export function BacklogPage() {
           </section>
         );
       })}
+
+      <AlertDialog open={ask !== null} onOpenChange={(open) => (!open ? setAsk(null) : undefined)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Check the whole backlog of {ask}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Astra checks everything that has no answer yet, release blockers first, ten findings at a time. On a large backlog this
+              uses a lot of Astra. You can cancel the run at any time and start again later; it carries on from there.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const r = ask;
+                setAsk(null);
+                if (r) void check(r, { scope: "all" });
+              }}
+            >
+              Check all
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={move !== null} onOpenChange={(open) => (!open ? setMove(null) : undefined)}>
         <AlertDialogContent>
