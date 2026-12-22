@@ -271,6 +271,25 @@ describe("SSE hooks", () => {
     }
   });
 
+  it("useSSE takes over the browser's own retry only when asked to retry without limit (Astra, 22 Dec 2026)", async () => {
+    for (const [max, opened] of [[Infinity, 2], [5, 1]] as const) {
+      MockEventSource.instances = [];
+      const { unmount } = renderHook(() => useSSE("/stream", { maxReconnectAttempts: max, reconnectDelayMs: 3000, exponentialBackoff: true }));
+      const first = MockEventSource.instances[0];
+      await act(async () => {
+        first.emitOpen();
+        first.readyState = 0; // CONNECTING: the browser would retry by itself, after a wait of its own
+        first.onerror?.(new Event("error"));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(MockEventSource.instances.length).toBe(opened);
+      expect(first.close.mock.calls.length > 0).toBe(max === Infinity);
+      unmount();
+    }
+  });
+
   it("useSSESync reads the live lists again when the execution stream comes back (DevMesh, 21 Dec 2026)", async () => {
     const queryClient = new QueryClient();
     const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");

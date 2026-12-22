@@ -52,7 +52,7 @@ beforeEach(() => {
       const b = backlog(startedNow) as Record<string, { triage: Record<string, unknown> }>;
       if (unconfirmed) {
         const w = (b[REPO] as unknown as { workstreams: Workstream[] }).workstreams.find((x) => x.release === "blocks");
-        if (w) Object.assign(w, { unconfirmed: true, question: "Which click counts?" });
+        if (w) Object.assign(w, { unconfirmed: true, missing: "it needs a rendered page" });
       }
       if (triageRecordError) b[REPO].triage = { error: triageRecordError };
       return b;
@@ -68,7 +68,6 @@ beforeEach(() => {
       out = { status: "succeeded", result: { started: body.input.issue } };
     }
     if (url.endsWith("/api/v1/execute/async/factory.triage")) out = { status: "queued", run_id: "run_new", execution_id: "exec_new" };
-    if (url.endsWith("/api/v1/execute/async/factory.confirm_workstream")) out = { status: "queued", run_id: "run_con", execution_id: "exec_con" };
     if (url.endsWith("/api/v1/execute/async/factory.release_contract")) out = { status: "queued", run_id: "run_rel", execution_id: "exec_rel" };
     return new Response(JSON.stringify(out), { status: 200 });
   }));
@@ -309,27 +308,20 @@ describe("BacklogPage", () => {
 
   it("keeps confirmed blockers apart from those that may block, whatever the sort", () => {
     const ws = [{ issue: 1, release: "blocks" }, { issue: 2, release: "blocks", unconfirmed: true, items: 9 }, { issue: 3, pending: true }, { issue: 4, severity: "low", items: 20 }] as Workstream[];
-    expect(blockerLine(ws)).toBe("1 release blocker · 1 may block, to confirm · 1 other, not blocking · 1 not yet judged for this stage");
-    expect(ws.map(groupOf)).toEqual(["Release blockers", "May block: needs confirming", "Not yet judged for this stage", "Low, not blocking"]);
+    expect(blockerLine(ws)).toBe("1 release blocker · 1 may block, not confirmed yet · 1 other, not blocking · 1 not yet judged for this stage");
+    expect(ws.map(groupOf)).toEqual(["Release blockers", "May block: the factory checks these itself when it is idle", "Not yet judged for this stage", "Low, not blocking"]);
     const view = { q: "", category: ANY, severity: ANY, size: ANY, blocks: false, sort: "items" };
     expect(narrow([...ws].reverse(), view).map((w) => w.issue)).toEqual([1, 2, 3, 4]);
     expect(narrow(ws, { ...view, blocks: true }).map((w) => w.issue)).toEqual([1, 2]);
   });
 
-  it("offers Confirm only on a waiting workstream that may block, and starts only the check", async () => {
+  it("says a guessed blocker may block and what the last check couldn't tell, with nothing for the owner to press", async () => {
     unconfirmed = true;
-    const user = userEvent.setup();
     renderPage();
     const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
-    const buttons = await within(app).findAllByRole("button", { name: /^Confirm #/ });
-    expect(buttons).toHaveLength(1);
-    expect(within(app).getByText("May block a release")).toBeInTheDocument();
-    expect(within(app).getByText(/A question for you: Which click counts\?/)).toBeInTheDocument();
-    const issue = Number(buttons[0].getAttribute("aria-label")?.replace("Confirm #", ""));
-    await user.click(buttons[0]);
-    expect(await within(app).findByRole("link", { name: "Open the run" })).toHaveAttribute("href", "/runs/run_con");
-    expect(calls.find((c) => c.url.endsWith("/async/factory.confirm_workstream"))?.body.input).toEqual({ repo: REPO, issue });
-    expect(calls.some((c) => c.url.includes("start_workstream"))).toBe(false);
+    expect(await within(app).findByText("May block a release")).toBeInTheDocument();
+    expect(within(app).getByText("Last check couldn't tell: it needs a rendered page")).toBeInTheDocument();
+    expect(within(app).queryByRole("button", { name: /Confirm/ })).toBeNull();
   });
 
   it("keeps the release blockers first and headed under another sort", async () => {

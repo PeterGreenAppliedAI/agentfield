@@ -228,7 +228,9 @@ export function useSSE<T = any>(
 
         // Only attempt reconnect if the connection was previously established
         // or if this is not a permanent failure
-        if (eventSource.readyState === EventSource.CLOSED) {
+        // A stream asked to retry without limit is ours to retry: the browser's own retry (CONNECTING) has no cap on its wait
+        if (eventSource.readyState === EventSource.CLOSED || maxReconnectAttempts === Infinity) {
+          eventSource.close();
           attemptReconnect();
         }
       };
@@ -250,7 +252,7 @@ export function useSSE<T = any>(
         lastError: error as Event
       }));
     }
-  }, [url, eventTypes, handleEvent, closeConnection, attemptReconnect, onConnectionChange, onError]);
+  }, [url, eventTypes, handleEvent, closeConnection, attemptReconnect, maxReconnectAttempts, onConnectionChange, onError]);
 
 
   /**

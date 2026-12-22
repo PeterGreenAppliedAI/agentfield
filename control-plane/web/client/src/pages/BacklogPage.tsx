@@ -40,9 +40,8 @@ export type Workstream = {
   why?: string;
   release?: string; // "blocks" when it blocks a release
   guess?: string; // package 3: why its classification is a best guess (none when the evidence settles it)
-  unconfirmed?: boolean; // it blocks only on guesses, so it may block: the owner's Confirm has Astra settle them (22 Dec)
-  question?: string; // the last Confirm's question for the owner
-  missing?: string; // what the last Confirm couldn't tell
+  unconfirmed?: boolean; // it blocks only on guesses, so it may block: the factory checks them by itself (22 Dec)
+  missing?: string; // what the last check couldn't tell
   pending?: boolean; // package 3: a finding isn't judged for the repository's stage yet, so whether it blocks isn't known
 };
 
@@ -79,7 +78,7 @@ export function blockerLine(ws: Workstream[]): string {
   const g = ws.filter(mayBlock).length;
   const p = ws.filter(isPending).length;
   const rest = ws.length - n - g - p;
-  const may = g ? ` · ${g} may block, to confirm` : "";
+  const may = g ? ` · ${g} may block, not confirmed yet` : "";
   const pend = p ? ` · ${p} not yet judged for this stage` : "";
   return `${n} release blocker${n === 1 ? "" : "s"}${may} · ${rest} other${rest === 1 ? "" : "s"}, not blocking${pend}`;
 }
@@ -89,12 +88,12 @@ export function isBlocker(w: Workstream): boolean {
   return w.release === "blocks" && !w.unconfirmed;
 }
 
-/** It blocks only on guesses, until Confirm settles them. */
+/** It blocks only on guesses, until a check settles them. */
 export function mayBlock(w: Workstream): boolean {
   return w.release === "blocks" && Boolean(w.unconfirmed);
 }
 
-export const MAY_GROUP = "May block: needs confirming";
+export const MAY_GROUP = "May block: the factory checks these itself when it is idle";
 
 /** Not a blocker, and not known not to block: judged for another stage, or an UNKNOWN from before best guesses. */
 export function isPending(w: Workstream): boolean {
@@ -447,24 +446,6 @@ export function BacklogPage() {
     }
   }
 
-  // the owner's Confirm (22 Dec): Astra runs code on a throwaway copy of main and settles the guessed blockers; builds nothing
-  async function confirmGuesses(repo: string, ws: Workstream) {
-    setBusy(`confirm:${repo}#${ws.issue}`);
-    setNotice(repo, null);
-    try {
-      const res = await execute("factory.confirm_workstream", { repo, issue: ws.issue }, true);
-      if (typeof res.execution_id !== "string") throw new Error("the platform didn't say which run it started");
-      setNotice(repo, {
-        runId: typeof res.run_id === "string" ? res.run_id : undefined,
-        text: `Checking #${ws.issue}. Astra tries each guessed problem on a throwaway copy of the code (up to about an hour). Its answer goes on the issue and in the run; press Refresh here afterwards.`,
-      });
-    } catch (e) {
-      setNotice(repo, { text: `#${ws.issue} couldn't be checked: ${e instanceof Error ? e.message : String(e)}` });
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function moveStage(repo: string, stage: string) {
     setBusy(`stage:${repo}`);
     setNotice(repo, null);
@@ -685,9 +666,7 @@ export function BacklogPage() {
                         </a>
                         {w.why ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{w.why}</p> : null}
                         {w.guess ? <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">Best guess: {w.guess}</p> : null}
-                        {w.question ? (
-                          <p className="mt-0.5 text-xs font-medium">A question for you: {w.question} Answer in a comment on #{w.issue}, then press Confirm again.</p>
-                        ) : w.missing ? (
+                        {w.missing ? (
                           <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">Last check couldn't tell: {w.missing}</p>
                         ) : null}
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -711,19 +690,6 @@ export function BacklogPage() {
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-2 sm:justify-end">
-                        {mayBlock(w) && !isStarted ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={busy !== null}
-                            onClick={() => void confirmGuesses(repo, w)}
-                            aria-label={`Confirm #${w.issue}`}
-                            title="Astra checks whether the guessed problems are real. Builds nothing."
-                          >
-                            {busy === `confirm:${repo}#${w.issue}` ? <Loader2 className="animate-spin" /> : null}
-                            Confirm
-                          </Button>
-                        ) : null}
                         {isStarted ? (
                           <Badge variant="running">Started</Badge>
                         ) : (
