@@ -521,7 +521,7 @@ export function BacklogPage() {
           options={Object.entries(SORTS).map(([k, t]) => [k, `Sort: ${t}`] as [string, string])} />
         <label className="flex items-center gap-2 text-sm">
           <Switch checked={view.blocks} onCheckedChange={(blocks) => change({ blocks })} aria-label="Blocks a release only" />
-          Blocks a release
+          Blocks or might block
         </label>
         {narrowed ? (
           <Button size="sm" variant="ghost" onClick={() => change(NO_VIEW)}>
