@@ -310,6 +310,15 @@ describe("BacklogPage", () => {
     expect(narrow([...moved].reverse().map((w, i) => ({ ...w, issue: i + 1 })), { q: "", category: ANY, severity: ANY, size: ANY, blocks: false, sort: "items" }).map((w) => w.issue)).toEqual([4, 2, 3, 1]);
   });
 
+  it("shows what would block only on an unproven guess apart, to check first", () => {
+    const ws = [{ issue: 1, severity: "low" }, { issue: 2, release: "blocks", check_first: true, items: 9 }, { issue: 3, release: "blocks", items: 1 }] as Workstream[];
+    expect(blockerLine(ws)).toBe("1 release blocker · 1 to check first (might block) · 1 other, not blocking");
+    expect(ws.map(groupOf)).toEqual(["Low, not blocking", "Check first: might block, not proven", "Release blockers"]);
+    const v = { q: "", category: ANY, severity: ANY, size: ANY, blocks: true, sort: "items" };
+    expect(narrow(ws, v).map((w) => w.issue)).toEqual([3, 2]);
+    expect(narrow(ws, { ...v, blocks: false }).map((w) => w.issue)).toEqual([3, 2, 1]);
+  });
+
   it("leads with the release blockers, groups the rest by severity and tags a best guess", async () => {
     renderPage();
     const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
