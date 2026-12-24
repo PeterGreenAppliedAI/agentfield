@@ -32,6 +32,7 @@ export type Workstream = {
   rank: number;
   category: string;
   severity: string;
+  sides?: string[]; // front, back, tests: the sides its open findings are on
   state: string; // waiting, or started (queued or running as a goal)
   url: string;
   size?: string;
@@ -120,10 +121,12 @@ const VIEW_KEY = "devmesh.backlog.view";
 
 // The owner, 20 Dec 2026: "there are so many workstreams in the backlog and there is no real way to sort through this to find
 // what I need". Search, filters and a sort over the list the factory already ranked; the page only narrows what it shows.
-export type View = { q: string; category: string; severity: string; size: string; blocks: boolean; sort: string };
+export type View = { q: string; side: string; category: string; severity: string; size: string; blocks: boolean; sort: string };
 export const ANY = "any";
 export const NONE = "none"; // the field is empty
-const NO_VIEW: View = { q: "", category: ANY, severity: ANY, size: ANY, blocks: false, sort: "rank" };
+const NO_VIEW: View = { q: "", side: ANY, category: ANY, severity: ANY, size: ANY, blocks: false, sort: "rank" };
+// the owner, 24 Dec 2026: front end and back end apart
+export const SIDE_NAME: Record<string, string> = { front: "Front end", back: "Back end", tests: "Tests and tidying" };
 const SEVERITY_ORDER = ["critical", "high", "medium", "low"];
 const SIZE_ORDER = ["small", "medium", "large"];
 const SORTS: Record<string, string> = { rank: "Rank", severity: "Severity", size: "Smallest first", items: "Most items" };
@@ -143,6 +146,7 @@ export function narrow(ws: Workstream[], v: View): Workstream[] {
   const num = q.replace(/^#/, "");
   const kept = ws.filter(
     (w) =>
+      (v.side === ANY || (v.side === NONE ? !w.sides?.length : !!w.sides?.includes(v.side))) &&
       matches(v.category, w.category) &&
       matches(v.severity, w.severity) &&
       matches(v.size, w.size) &&
@@ -166,6 +170,7 @@ function readView(): View {
     const one = (x: unknown, known: string[]) => (typeof x === "string" && [ANY, NONE, ...known].includes(x) ? x : ANY);
     return {
       q: typeof v.q === "string" ? v.q : "",
+      side: one(v.side, Object.keys(SIDE_NAME)),
       category: one(v.category, Object.keys(CATEGORY_NAME)),
       severity: one(v.severity, SEVERITY_ORDER),
       size: one(v.size, SIZE_ORDER),
@@ -271,7 +276,7 @@ export function BacklogPage() {
   const [error, setError] = useState<string | null>(null);
   const [pick, setPick] = useState<string>(readPick);
   const [view, setView] = useState<View>(readView);
-  const narrowed = view.q.trim() !== "" || view.category !== ANY || view.severity !== ANY || view.size !== ANY || view.blocks || view.sort !== "rank";
+  const narrowed = view.q.trim() !== "" || view.side !== ANY || view.category !== ANY || view.severity !== ANY || view.size !== ANY || view.blocks || view.sort !== "rank";
   function change(next: Partial<View>) {
     const v = { ...view, ...next };
     setView(v);
@@ -511,6 +516,8 @@ export function BacklogPage() {
             onChange={(e) => change({ q: e.target.value })}
           />
         </div>
+        <ViewSelect label="Side" value={view.side} onChange={(side) => change({ side })}
+          options={[[ANY, "Front and back end"], ...Object.entries(SIDE_NAME), [NONE, "No side"]]} />
         <ViewSelect label="Category" value={view.category} onChange={(category) => change({ category })}
           options={[[ANY, "Any category"], ...Object.entries(CATEGORY_NAME), [NONE, "No category"]]} />
         <ViewSelect label="Severity" value={view.severity} onChange={(severity) => change({ severity })}
@@ -686,6 +693,7 @@ export function BacklogPage() {
                         {w.guess ? <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">Best guess: {w.guess}</p> : null}
                         {w.checked ? <p className="mt-0.5 text-xs text-muted-foreground">{w.checked}</p> : null}
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {(w.sides || []).map((s) => <Badge key={s} variant="outline">{SIDE_NAME[s] || s}</Badge>)}
                           {w.category ? <Badge variant="outline">{CATEGORY_NAME[w.category] || w.category}</Badge> : null}
                           {w.severity ? (
                             <Badge variant="outline" className={cn("capitalize", SEVERITY_TONE[w.severity])}>

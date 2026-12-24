@@ -228,7 +228,7 @@ describe("BacklogPage", () => {
   });
 
   // The owner, 20 Dec 2026: no real way to sort through a long backlog to find what they need.
-  const all: View = { q: "", category: ANY, severity: ANY, size: ANY, blocks: false, sort: "rank" };
+  const all: View = { q: "", side: ANY, category: ANY, severity: ANY, size: ANY, blocks: false, sort: "rank" };
   const ws = (n: number, w: Partial<Workstream>): Workstream => ({ issue: n, title: `t${n}`, rank: n, category: "", severity: "", state: "waiting", url: "", ...w });
   const list = [
     ws(1, { title: "Timer replacement", category: "function", severity: "high", size: "medium", items: 2 }),
@@ -246,6 +246,10 @@ describe("BacklogPage", () => {
     expect(ids({ q: "3" })).toEqual([3]);
     expect(ids({ category: "function" })).toEqual([1]);
     expect(ids({ category: NONE })).toEqual([4]);
+    // the owner, 24 Dec: front end and back end apart; a workstream on two sides shows under both
+    const sided = [ws(1, { sides: ["front", "back"] }), ws(2, { sides: ["tests"] }), ws(3, {})];
+    const on = (side: string) => narrow(sided, { ...all, side }).map((w) => w.issue);
+    expect([on("front"), on("back"), on("tests"), on(NONE), on(ANY)]).toEqual([[1], [1], [2], [3], [1, 2, 3]]);
     expect(ids({ severity: "critical" })).toEqual([2]);
     expect(ids({ severity: NONE, size: NONE })).toEqual([4]);
     expect(ids({ blocks: true })).toEqual([2]);
@@ -307,14 +311,14 @@ describe("BacklogPage", () => {
     const moved = [{ release: "blocks" }, { pending: true, severity: "high" }, { release: "unknown" }, { severity: "low" }] as Workstream[];
     expect(blockerLine(moved)).toBe("1 release blocker · 1 other, not blocking · 2 not yet judged for this stage");
     expect(moved.map(groupOf)).toEqual(["Release blockers", "Not yet judged for this stage", "Not yet judged for this stage", "Low, not blocking"]);
-    expect(narrow([...moved].reverse().map((w, i) => ({ ...w, issue: i + 1 })), { q: "", category: ANY, severity: ANY, size: ANY, blocks: false, sort: "items" }).map((w) => w.issue)).toEqual([4, 2, 3, 1]);
+    expect(narrow([...moved].reverse().map((w, i) => ({ ...w, issue: i + 1 })), { q: "", side: ANY, category: ANY, severity: ANY, size: ANY, blocks: false, sort: "items" }).map((w) => w.issue)).toEqual([4, 2, 3, 1]);
   });
 
   it("shows what would block only on an unproven guess apart, to check first", () => {
     const ws = [{ issue: 1, severity: "low" }, { issue: 2, release: "blocks", check_first: true, items: 9 }, { issue: 3, release: "blocks", items: 1 }] as Workstream[];
     expect(blockerLine(ws)).toBe("1 release blocker · 1 to check first (might block) · 1 other, not blocking");
     expect(ws.map(groupOf)).toEqual(["Low, not blocking", "Check first: might block, not proven", "Release blockers"]);
-    const v = { q: "", category: ANY, severity: ANY, size: ANY, blocks: true, sort: "items" };
+    const v = { q: "", side: ANY, category: ANY, severity: ANY, size: ANY, blocks: true, sort: "items" };
     expect(narrow(ws, v).map((w) => w.issue)).toEqual([3, 2]);
     expect(narrow(ws, { ...v, blocks: false }).map((w) => w.issue)).toEqual([3, 2, 1]);
   });
