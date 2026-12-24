@@ -517,7 +517,7 @@ export function BacklogPage() {
           />
         </div>
         <ViewSelect label="Side" value={view.side} onChange={(side) => change({ side })}
-          options={[[ANY, "Front and back end"], ...Object.entries(SIDE_NAME), [NONE, "No side"]]} />
+          options={[[ANY, "Any side"], ...Object.entries(SIDE_NAME), [NONE, "No side"]]} />
         <ViewSelect label="Category" value={view.category} onChange={(category) => change({ category })}
           options={[[ANY, "Any category"], ...Object.entries(CATEGORY_NAME), [NONE, "No category"]]} />
         <ViewSelect label="Severity" value={view.severity} onChange={(severity) => change({ severity })}
