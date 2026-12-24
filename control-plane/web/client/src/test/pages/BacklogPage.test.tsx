@@ -251,6 +251,10 @@ describe("BacklogPage", () => {
     const on = (side: string) => narrow(sided, { ...all, side }).map((w) => w.issue);
     expect([on("front"), on("back"), on("tests"), on(NONE), on(ANY)]).toEqual([[1], [1], [2], [3], [1, 2, 3]]);
     expect(ids({ type: NONE, size: NONE })).toEqual([4]);
+    // the filter follows the heading: one waiting to be judged again reads "Not sorted yet"
+    const waiting = [ws(7, { type: "everyday-bug", pending: true }), ws(8, { type: "everyday-bug" })];
+    expect(narrow(waiting, { ...all, type: NONE }).map((w) => w.issue)).toEqual([7]);
+    expect(narrow(waiting, { ...all, type: "everyday-bug" }).map((w) => w.issue)).toEqual([8]);
     expect(ids({ blocks: true })).toEqual([2]);
     // the types keep their order whatever the sort (blockers first: the owner, 20 Dec); each sort orders within them
     expect(ids({ sort: "size" })).toEqual([2, 1, 3, 4]);

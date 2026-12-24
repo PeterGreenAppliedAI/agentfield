@@ -143,7 +143,7 @@ export function narrow(ws: Workstream[], v: View): Workstream[] {
   const kept = ws.filter(
     (w) =>
       (v.side === ANY || (v.side === NONE ? !w.sides?.length : !!w.sides?.includes(v.side))) &&
-      matches(v.type, w.type) &&
+      (v.type === ANY || groupOf(w) === (v.type === NONE ? UNSORTED : TYPE_NAME[v.type])) &&
       matches(v.size, w.size) &&
       (!v.blocks || w.release === "blocks" || w.type === "suspected") &&
       (!q || (/^\d+$/.test(num) && String(w.issue) === num) || `${w.title} ${w.why || ""}`.toLowerCase().includes(q)),
