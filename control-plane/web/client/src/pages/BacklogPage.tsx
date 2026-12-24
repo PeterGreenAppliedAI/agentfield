@@ -83,6 +83,28 @@ export const TYPE_NAME: Record<string, string> = {
 };
 export const UNSORTED = "Not sorted yet";
 
+// Each type's tag and colour (the owner, 24 Dec 2026: the list lost its colours with severity). The word always stands beside the colour.
+const RED = "border-red-500/40 bg-red-500/15 text-red-600 dark:text-red-400";
+const GREY = "border-border bg-muted text-muted-foreground";
+const PLAIN = "border-border text-muted-foreground";
+export const TYPE_TAG: Record<string, [string, string]> = {
+  blocker: ["Blocker", RED],
+  suspected: ["Suspected: check first", "border-orange-500/40 bg-orange-500/15 text-orange-600 dark:text-orange-400"],
+  security: ["Security", RED],
+  feature: ["Feature", "border-blue-500/40 bg-blue-500/15 text-blue-600 dark:text-blue-400"],
+  "everyday-bug": ["Everyday bug", "border-yellow-500/40 bg-yellow-500/15 text-yellow-700 dark:text-yellow-400"],
+  "code-health": ["Code health", GREY],
+  "not-proven": ["Not proven", PLAIN],
+  "on-request": ["On request", GREY],
+  "not-work": ["Not work", PLAIN],
+};
+
+/** The tag of the heading a workstream sits under, so the two never differ. */
+export function tagOf(w: Workstream): [string, string] {
+  const type = Object.keys(TYPE_NAME).find((t) => TYPE_NAME[t] === groupOf(w));
+  return type ? TYPE_TAG[type] : [UNSORTED, PLAIN];
+}
+
 /** The heading a workstream sits under: its type, or that it isn't sorted (or judged for this stage) yet. */
 export function groupOf(w: Workstream): string {
   if (!w.pending && w.type && TYPE_NAME[w.type]) return TYPE_NAME[w.type];
@@ -643,6 +665,7 @@ export function BacklogPage() {
                   const queued = !isStarted && started.length > 0;
                   // a heading where each type starts
                   const group = groupOf(w);
+                  const [tag, tone] = tagOf(w);
                   const heading = i === 0 || groupOf(list[i - 1]) !== group ? group : "";
                   const count = heading ? list.filter((x) => groupOf(x) === group).length : 0;
                   return (
@@ -668,6 +691,7 @@ export function BacklogPage() {
                         {w.why ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{w.why}</p> : null}
                         {w.checked ? <p className="mt-0.5 text-xs text-muted-foreground">{w.checked}</p> : null}
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <Badge variant="outline" className={tone}>{tag}</Badge>
                           {(w.sides || []).map((s) => <Badge key={s} variant="outline">{SIDE_NAME[s] || s}</Badge>)}
                           {w.size ? <Badge variant="secondary">{w.size}</Badge> : null}
                           {w.release === "blocks" ? <Badge variant="outline">Blocks a release</Badge> : null}

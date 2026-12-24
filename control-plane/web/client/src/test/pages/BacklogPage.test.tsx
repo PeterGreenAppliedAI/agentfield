@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/services/api", () => ({ getGlobalApiKey: () => "api-key" }));
 
-import { ANY, BacklogPage, blockerLine, groupOf, lastTriage, narrow, NONE, normaliseBacklog, stageLine, type View, type Workstream } from "@/pages/BacklogPage";
+import { ANY, BacklogPage, blockerLine, groupOf, lastTriage, narrow, NONE, normaliseBacklog, stageLine, tagOf, TYPE_NAME, TYPE_TAG, type View, type Workstream } from "@/pages/BacklogPage";
 
 const REPO = "o/app";
 const OTHER = "o/tool";
@@ -329,6 +329,17 @@ describe("BacklogPage", () => {
     expect(within(app).getByText("Stage: MVP, from the approved RELEASE.md")).toBeInTheDocument();
     const headings = within(app).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
     expect(headings).toEqual(["Blockers (1)", "Suspected blockers and security items: check first (1)"]);
+  });
+
+  it("tags each workstream with the type it is headed under, in that type's colour", async () => {
+    expect(Object.keys(TYPE_TAG)).toEqual(Object.keys(TYPE_NAME)); // no type without a tag
+    const w = (o: object) => o as Workstream;
+    expect(tagOf(w({ type: "everyday-bug" }))).toEqual(TYPE_TAG["everyday-bug"]);
+    expect(tagOf(w({ type: "everyday-bug", pending: true }))[0]).toBe("Not sorted yet");
+    expect(tagOf(w({ type: "", release: "blocks" }))[0]).toBe("Blocker");
+    render(<MemoryRouter><BacklogPage /></MemoryRouter>);
+    expect(await screen.findByText("Blocker")).toHaveClass("text-red-600");
+    expect(screen.getByText("Suspected: check first")).toHaveClass("text-orange-600");
   });
 
   it("keeps the release blockers first and headed under another sort", async () => {
