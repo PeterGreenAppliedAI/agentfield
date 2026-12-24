@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
-	"github.com/boltdb/bolt"
+	bolt "go.etcd.io/bbolt"
 	"github.com/stretchr/testify/require"
 )
 

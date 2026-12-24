@@ -21,7 +21,7 @@ import (
 	"github.com/Agent-Field/agentfield/control-plane/internal/logger"
 	"github.com/Agent-Field/agentfield/control-plane/pkg/types"
 
-	"github.com/boltdb/bolt"
+	bolt "go.etcd.io/bbolt"
 	_ "github.com/jackc/pgx/v5/stdlib" // Import pgx driver for PostgreSQL
 	_ "github.com/mattn/go-sqlite3"    // Import sqlite3 driver
 	"gorm.io/gorm"
