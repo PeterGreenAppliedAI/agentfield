@@ -337,6 +337,8 @@ describe("BacklogPage", () => {
     expect(tagOf(w({ type: "everyday-bug" }))).toEqual(TYPE_TAG["everyday-bug"]);
     expect(tagOf(w({ type: "everyday-bug", pending: true }))[0]).toBe("Not sorted yet");
     expect(tagOf(w({ type: "", release: "blocks" }))[0]).toBe("Blocker");
+    expect([groupOf(w({ type: "constructor", release: "blocks" })), tagOf(w({ type: "constructor", release: "blocks" }))[0]]).toEqual(["Blockers", "Blocker"]);
+    expect([groupOf(w({ type: "new-kind" })), tagOf(w({ type: "new-kind" }))[0]]).toEqual(["Not sorted yet", "Not sorted yet"]);
     render(<MemoryRouter><BacklogPage /></MemoryRouter>);
     expect(await screen.findByText("Blocker")).toHaveClass("text-red-600");
     expect(screen.getByText("Suspected: check first")).toHaveClass("text-orange-600");

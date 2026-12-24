@@ -107,7 +107,7 @@ export function tagOf(w: Workstream): [string, string] {
 
 /** The heading a workstream sits under: its type, or that it isn't sorted (or judged for this stage) yet. */
 export function groupOf(w: Workstream): string {
-  if (!w.pending && w.type && TYPE_NAME[w.type]) return TYPE_NAME[w.type];
+  if (!w.pending && w.type && Object.keys(TYPE_NAME).includes(w.type)) return TYPE_NAME[w.type];
   return w.release === "blocks" ? TYPE_NAME.blocker : UNSORTED; // one with a blocker in it leads, whatever else is unsorted
 }
 
