@@ -24,7 +24,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getGlobalApiKey } from "@/services/api";
-import { cn } from "@/lib/utils";
 
 export type Workstream = {
   issue: number;
