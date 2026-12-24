@@ -30,8 +30,7 @@ export type Workstream = {
   issue: number;
   title: string;
   rank: number;
-  category: string;
-  severity: string;
+  type?: string; // its work type (TYPE_NAME); empty when it isn't sorted yet
   sides?: string[]; // front, back, tests: the sides its open findings are on
   state: string; // waiting, or started (queued or running as a goal)
   url: string;
@@ -40,10 +39,8 @@ export type Workstream = {
   reports?: number; // the items plus their repeats
   why?: string;
   release?: string; // "blocks" when it blocks a release
-  check_first?: boolean; // it blocks only on guesses no check has answered yet (the owner, 23 Dec)
-  guess?: string; // package 3: why its classification is a best guess (none when the evidence settles it)
   checked?: string; // what the owner's last check of it said
-  pending?: boolean; // package 3: a finding isn't judged for the repository's stage yet, so whether it blocks isn't known
+  pending?: boolean; // a finding isn't sorted into a type, or not judged for the repository's stage: it may block
 };
 
 // package 3 (the owner, 20 Dec 2026): the stage the repository is judged at, from its approved RELEASE.md or the owner's setting
@@ -73,36 +70,35 @@ export type RepoBacklog = {
 export const STAGES = ["prototype", "mvp", "beta", "production"];
 export const STAGE_NAME: Record<string, string> = { prototype: "Prototype", mvp: "MVP", beta: "Beta", production: "Production" };
 
-/** The owner, 20 Dec 2026: "I understand that 4 are release blockers and the rest are". One line per repository. */
-export function blockerLine(ws: Workstream[]): string {
-  const n = ws.filter((w) => w.release === "blocks" && !w.check_first).length;
-  const c = ws.filter((w) => w.check_first).length;
-  const p = ws.filter(isPending).length;
-  const rest = ws.length - n - c - p;
-  const first = c ? ` · ${c} to check first (might block)` : "";
-  const pend = p ? ` · ${p} not yet judged for this stage` : "";
-  return `${n} release blocker${n === 1 ? "" : "s"}${first} · ${rest} other${rest === 1 ? "" : "s"}, not blocking${pend}`;
-}
+// The owner, 24 Dec 2026: every piece of work has one type, computed from Astra's answers, in this order of work.
+export const TYPE_NAME: Record<string, string> = {
+  blocker: "Blockers",
+  suspected: "Suspected blockers and security items: check first",
+  security: "Security",
+  feature: "Features",
+  "everyday-bug": "Everyday bugs",
+  "code-health": "Code health",
+  "not-proven": "Not proven: needs a check",
+  "on-request": "On request",
+  "not-work": "Not work",
+};
+export const UNSORTED = "Not sorted yet";
 
-/** Not a blocker, and not known not to block: judged for another stage, or an UNKNOWN from before best guesses. */
-export function isPending(w: Workstream): boolean {
-  return w.release !== "blocks" && (Boolean(w.pending) || w.release === "unknown");
-}
-
-export const PENDING_GROUP = "Not yet judged for this stage";
-export const CHECK_GROUP = "Check first: might block, not proven";
-
-/** The heading a workstream sits under in the factory's order: release blockers first, then what to check first, then not yet judged, then by severity. */
+/** The heading a workstream sits under: its type, or that it isn't sorted (or judged for this stage) yet. */
 export function groupOf(w: Workstream): string {
-  if (w.check_first) return CHECK_GROUP;
-  if (w.release === "blocks") return "Release blockers";
-  if (isPending(w)) return PENDING_GROUP;
-  return w.severity ? `${w.severity[0].toUpperCase()}${w.severity.slice(1)}, not blocking` : "No severity yet, not blocking";
+  if (!w.pending && w.type && TYPE_NAME[w.type]) return TYPE_NAME[w.type];
+  return w.release === "blocks" ? TYPE_NAME.blocker : UNSORTED; // one with a blocker in it leads, whatever else is unsorted
 }
 
-/** Under another sort: release blockers, then what to check first, then not yet judged, then the rest. */
-export function bandOf(w: Workstream): string {
-  return w.check_first ? CHECK_GROUP : w.release === "blocks" ? "Release blockers" : isPending(w) ? PENDING_GROUP : "Not blocking";
+/** One line per repository (the owner, 20 Dec 2026: "I understand that 4 are release blockers and the rest are"). */
+export function blockerLine(ws: Workstream[]): string {
+  const n = ws.filter((w) => w.release === "blocks").length;
+  const c = ws.filter((w) => w.release !== "blocks" && groupOf(w) === TYPE_NAME.suspected).length;
+  const p = ws.filter((w) => w.release !== "blocks" && groupOf(w) === UNSORTED).length;
+  const rest = ws.length - n - c - p;
+  const first = c ? ` · ${c} suspected, to check first` : "";
+  const pend = p ? ` · ${p} not sorted yet` : "";
+  return `${n} release blocker${n === 1 ? "" : "s"}${first} · ${rest} other${rest === 1 ? "" : "s"}, not blocking${pend}`;
 }
 
 export function stageLine(r?: ReleaseLine): string {
@@ -121,15 +117,15 @@ const VIEW_KEY = "devmesh.backlog.view";
 
 // The owner, 20 Dec 2026: "there are so many workstreams in the backlog and there is no real way to sort through this to find
 // what I need". Search, filters and a sort over the list the factory already ranked; the page only narrows what it shows.
-export type View = { q: string; side: string; category: string; severity: string; size: string; blocks: boolean; sort: string };
+export type View = { q: string; side: string; type: string; size: string; blocks: boolean; sort: string };
 export const ANY = "any";
 export const NONE = "none"; // the field is empty
-const NO_VIEW: View = { q: "", side: ANY, category: ANY, severity: ANY, size: ANY, blocks: false, sort: "rank" };
+const NO_VIEW: View = { q: "", side: ANY, type: ANY, size: ANY, blocks: false, sort: "rank" };
 // the owner, 24 Dec 2026: front end and back end apart
 export const SIDE_NAME: Record<string, string> = { front: "Front end", back: "Back end", tests: "Tests and tidying" };
-const SEVERITY_ORDER = ["critical", "high", "medium", "low"];
+const TYPE_ORDER = Object.keys(TYPE_NAME);
 const SIZE_ORDER = ["small", "medium", "large"];
-const SORTS: Record<string, string> = { rank: "Rank", severity: "Severity", size: "Smallest first", items: "Most items" };
+const SORTS: Record<string, string> = { rank: "Order of work", size: "Smallest first", items: "Most items" };
 
 function order(list: string[], v?: string): number {
   const i = list.indexOf(v || "");
@@ -147,19 +143,17 @@ export function narrow(ws: Workstream[], v: View): Workstream[] {
   const kept = ws.filter(
     (w) =>
       (v.side === ANY || (v.side === NONE ? !w.sides?.length : !!w.sides?.includes(v.side))) &&
-      matches(v.category, w.category) &&
-      matches(v.severity, w.severity) &&
+      matches(v.type, w.type) &&
       matches(v.size, w.size) &&
-      (!v.blocks || w.release === "blocks") &&
+      (!v.blocks || w.release === "blocks" || w.type === "suspected") &&
       (!q || (/^\d+$/.test(num) && String(w.issue) === num) || `${w.title} ${w.why || ""}`.toLowerCase().includes(q)),
   );
   const pos = new Map(ws.map((w, i) => [w.issue, i]));
   const key = (w: Workstream): number =>
-    v.sort === "severity" ? order(SEVERITY_ORDER, w.severity) : v.sort === "size" ? order(SIZE_ORDER, w.size) : v.sort === "items" ? -(w.items || 0) : 0;
-  // release blockers stay first whatever the sort (the owner, 20 Dec 2026); each sort orders within them and within the rest.
-  // Rank is the factory's own order, which puts them first already.
-  const band = ["Release blockers", CHECK_GROUP, PENDING_GROUP, "Not blocking"];
-  const blocks = (w: Workstream): number => (v.sort !== "rank" ? band.indexOf(bandOf(w)) : 0);
+    v.sort === "size" ? order(SIZE_ORDER, w.size) : v.sort === "items" ? -(w.items || 0) : 0;
+  // the types keep their order whatever the sort (release blockers first: the owner, 20 Dec 2026); each sort orders within them.
+  const names = [...Object.values(TYPE_NAME), UNSORTED];
+  const blocks = (w: Workstream): number => names.indexOf(groupOf(w));
   return [...kept].sort((a, b) => blocks(a) - blocks(b) || key(a) - key(b) || (pos.get(a.issue) ?? 0) - (pos.get(b.issue) ?? 0));
 }
 
@@ -171,8 +165,7 @@ function readView(): View {
     return {
       q: typeof v.q === "string" ? v.q : "",
       side: one(v.side, Object.keys(SIDE_NAME)),
-      category: one(v.category, Object.keys(CATEGORY_NAME)),
-      severity: one(v.severity, SEVERITY_ORDER),
+      type: one(v.type, TYPE_ORDER),
       size: one(v.size, SIZE_ORDER),
       blocks: v.blocks === true,
       sort: typeof v.sort === "string" && Object.prototype.hasOwnProperty.call(SORTS, v.sort) ? v.sort : "rank",
@@ -230,19 +223,7 @@ export function normaliseBacklog(result: unknown): Record<string, RepoBacklog> {
   return out;
 }
 
-const SEVERITY_TONE: Record<string, string> = {
-  critical: "border-red-500/40 bg-red-500/15 text-red-600 dark:text-red-400",
-  high: "border-orange-500/40 bg-orange-500/15 text-orange-600 dark:text-orange-400",
-  medium: "border-yellow-500/40 bg-yellow-500/15 text-yellow-700 dark:text-yellow-400",
-  low: "border-border bg-muted text-muted-foreground",
-};
 
-const CATEGORY_NAME: Record<string, string> = {
-  security: "Security",
-  function: "Function",
-  presentation: "Presentation",
-  "code-health": "Code health",
-};
 
 function readPick(): string {
   try {
@@ -276,7 +257,7 @@ export function BacklogPage() {
   const [error, setError] = useState<string | null>(null);
   const [pick, setPick] = useState<string>(readPick);
   const [view, setView] = useState<View>(readView);
-  const narrowed = view.q.trim() !== "" || view.side !== ANY || view.category !== ANY || view.severity !== ANY || view.size !== ANY || view.blocks || view.sort !== "rank";
+  const narrowed = view.q.trim() !== "" || view.side !== ANY || view.type !== ANY || view.size !== ANY || view.blocks || view.sort !== "rank";
   function change(next: Partial<View>) {
     const v = { ...view, ...next };
     setView(v);
@@ -518,10 +499,8 @@ export function BacklogPage() {
         </div>
         <ViewSelect label="Side" value={view.side} onChange={(side) => change({ side })}
           options={[[ANY, "Any side"], ...Object.entries(SIDE_NAME), [NONE, "No side"]]} />
-        <ViewSelect label="Category" value={view.category} onChange={(category) => change({ category })}
-          options={[[ANY, "Any category"], ...Object.entries(CATEGORY_NAME), [NONE, "No category"]]} />
-        <ViewSelect label="Severity" value={view.severity} onChange={(severity) => change({ severity })}
-          options={[[ANY, "Any severity"], ...SEVERITY_ORDER.map((s) => [s, s[0].toUpperCase() + s.slice(1)] as [string, string]), [NONE, "No severity"]]} />
+        <ViewSelect label="Type" value={view.type} onChange={(type) => change({ type })}
+          options={[[ANY, "Any type"], ...Object.entries(TYPE_NAME), [NONE, UNSORTED]]} />
         <ViewSelect label="Size" value={view.size} onChange={(size) => change({ size })}
           options={[[ANY, "Any size"], ...SIZE_ORDER.map((s) => [s, s[0].toUpperCase() + s.slice(1)] as [string, string]), [NONE, "No size"]]} />
         <ViewSelect label="Sort" value={view.sort} onChange={(sort) => change({ sort })}
@@ -663,12 +642,10 @@ export function BacklogPage() {
                 {list.map((w, i) => {
                   const isStarted = w.state === "started";
                   const queued = !isStarted && started.length > 0;
-                  // a heading where each group starts: in the factory's order, release blockers then each severity; under
-                  // another sort, release blockers then the rest
-                  const groupIn = (x: Workstream) => (view.sort === "rank" ? groupOf(x) : bandOf(x));
-                  const group = groupIn(w);
-                  const heading = group && (i === 0 || groupIn(list[i - 1]) !== group) ? group : "";
-                  const count = heading ? list.filter((x) => groupIn(x) === group).length : 0;
+                  // a heading where each type starts
+                  const group = groupOf(w);
+                  const heading = i === 0 || groupOf(list[i - 1]) !== group ? group : "";
+                  const count = heading ? list.filter((x) => groupOf(x) === group).length : 0;
                   return (
                     <div key={w.issue}>
                     {heading ? (
@@ -690,20 +667,11 @@ export function BacklogPage() {
                           </span>
                         </a>
                         {w.why ? <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{w.why}</p> : null}
-                        {w.guess ? <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">Best guess: {w.guess}</p> : null}
                         {w.checked ? <p className="mt-0.5 text-xs text-muted-foreground">{w.checked}</p> : null}
                         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           {(w.sides || []).map((s) => <Badge key={s} variant="outline">{SIDE_NAME[s] || s}</Badge>)}
-                          {w.category ? <Badge variant="outline">{CATEGORY_NAME[w.category] || w.category}</Badge> : null}
-                          {w.severity ? (
-                            <Badge variant="outline" className={cn("capitalize", SEVERITY_TONE[w.severity])}>
-                              {w.severity}
-                            </Badge>
-                          ) : null}
                           {w.size ? <Badge variant="secondary">{w.size}</Badge> : null}
-                          {w.release === "blocks" ? <Badge variant="outline">{w.check_first ? "Might block a release" : "Blocks a release"}</Badge> : null}
-                          {w.guess ? <Badge variant="outline" title={w.guess}>Best guess</Badge> : null}
-                          {isPending(w) ? <Badge variant="outline">Not yet judged for this stage</Badge> : null}
+                          {w.release === "blocks" ? <Badge variant="outline">Blocks a release</Badge> : null}
                           {w.items ? (
                             <span className="text-xs text-muted-foreground">
                               {w.items} item{w.items === 1 ? "" : "s"}

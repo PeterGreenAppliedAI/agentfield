@@ -16,8 +16,8 @@ function backlog(started = false) {
       triage: { first_approved: true, last: "2026-12-08T05:00:00Z: 2 of 2 workstreams filed, 0 reranked" },
       release: { stage: "mvp", from: "RELEASE.md", state: "in force" },
       workstreams: [
-        { issue: 301, title: "Phone layout works", rank: 1, category: "presentation", severity: "critical", state: started ? "started" : "waiting", url: "https://github.com/o/app/issues/301", size: "small", items: 4, reports: 9, why: "Pages overflow on phones.", release: "blocks" },
-        { issue: 302, title: "Search finds archived records", rank: 2, category: "function", severity: "high", state: "waiting", url: "https://github.com/o/app/issues/302", size: "medium", items: 2, guess: "severity guessed: no reproduction", checked: "Checked 22 Dec: 2 couldn't tell" },
+        { issue: 301, title: "Phone layout works", rank: 1, type: "blocker", state: started ? "started" : "waiting", url: "https://github.com/o/app/issues/301", size: "small", items: 4, reports: 9, why: "Pages overflow on phones.", release: "blocks" },
+        { issue: 302, title: "Search finds archived records", rank: 2, type: "suspected", state: "waiting", url: "https://github.com/o/app/issues/302", size: "medium", items: 2, checked: "Checked 22 Dec: 2 couldn't tell" },
       ],
     },
     [OTHER]: { triage: { first_approved: false, running_since: new Date().toISOString(), run_id: "run_tri" }, workstreams: [] },
@@ -104,7 +104,7 @@ describe("BacklogPage", () => {
     expect(calls[0].body).toEqual({ key: "backlog/all", scope: "global" });
     expect(screen.getByText("Read from GitHub 4 min ago")).toBeInTheDocument();
     const app = screen.getByRole("region", { name: `Backlog of ${REPO}` });
-    expect(within(app).getByText("critical")).toBeInTheDocument();
+    expect(within(app).getByText("Blocks a release")).toBeInTheDocument();
     expect(within(app).getByText("4 items (9 reports)")).toBeInTheDocument();
     expect(within(app).getByText("2 items")).toBeInTheDocument();
     const tool = screen.getByRole("region", { name: `Backlog of ${OTHER}` });
@@ -228,39 +228,36 @@ describe("BacklogPage", () => {
   });
 
   // The owner, 20 Dec 2026: no real way to sort through a long backlog to find what they need.
-  const all: View = { q: "", side: ANY, category: ANY, severity: ANY, size: ANY, blocks: false, sort: "rank" };
-  const ws = (n: number, w: Partial<Workstream>): Workstream => ({ issue: n, title: `t${n}`, rank: n, category: "", severity: "", state: "waiting", url: "", ...w });
+  const all: View = { q: "", side: ANY, type: ANY, size: ANY, blocks: false, sort: "rank" };
+  const ws = (n: number, w: Partial<Workstream>): Workstream => ({ issue: n, title: `t${n}`, rank: n, state: "waiting", url: "", ...w });
   const list = [
-    ws(1, { title: "Timer replacement", category: "function", severity: "high", size: "medium", items: 2 }),
-    ws(2, { title: "Phone layout", category: "presentation", severity: "critical", size: "large", items: 1, release: "blocks" }),
-    ws(3, { title: "Test reader", category: "code-health", severity: "low", size: "small", items: 5, why: "blank lines in pre-line text" }),
+    ws(1, { title: "Timer replacement", type: "everyday-bug", size: "medium", items: 2 }),
+    ws(2, { title: "Phone layout", type: "blocker", size: "large", items: 1, release: "blocks" }),
+    ws(3, { title: "Test reader", type: "code-health", size: "small", items: 5, why: "blank lines in pre-line text" }),
     ws(4, { title: "Untriaged" }),
   ];
   const ids = (v: Partial<View>) => narrow(list, { ...all, ...v }).map((w) => w.issue);
 
-  it("narrows the list by search, category, severity, size and release, and sorts it, ties by rank", () => {
-    expect(ids({})).toEqual([1, 2, 3, 4]);
+  it("narrows the list by search, side, type, size and release, and sorts it within the order of work", () => {
+    expect(ids({})).toEqual([2, 1, 3, 4]);
     expect(ids({ q: "PHONE" })).toEqual([2]);
     expect(ids({ q: "pre-line" })).toEqual([3]); // the why text too
     expect(ids({ q: "#3" })).toEqual([3]);
     expect(ids({ q: "3" })).toEqual([3]);
-    expect(ids({ category: "function" })).toEqual([1]);
-    expect(ids({ category: NONE })).toEqual([4]);
+    expect(ids({ type: "everyday-bug" })).toEqual([1]);
+    expect(ids({ type: NONE })).toEqual([4]);
     // the owner, 24 Dec: front end and back end apart; a workstream on two sides shows under both
     const sided = [ws(1, { sides: ["front", "back"] }), ws(2, { sides: ["tests"] }), ws(3, {})];
     const on = (side: string) => narrow(sided, { ...all, side }).map((w) => w.issue);
     expect([on("front"), on("back"), on("tests"), on(NONE), on(ANY)]).toEqual([[1], [1], [2], [3], [1, 2, 3]]);
-    expect(ids({ severity: "critical" })).toEqual([2]);
-    expect(ids({ severity: NONE, size: NONE })).toEqual([4]);
+    expect(ids({ type: NONE, size: NONE })).toEqual([4]);
     expect(ids({ blocks: true })).toEqual([2]);
-    expect(ids({ sort: "severity" })).toEqual([2, 1, 3, 4]);
-    // release blockers (2) stay first whatever the sort (the owner, 20 Dec): each sort orders within them and the rest
-    expect(ids({ sort: "size" })).toEqual([2, 3, 1, 4]);
-    expect(ids({ sort: "items" })).toEqual([2, 3, 1, 4]);
-    expect(ids({ category: "code-health", severity: "high" })).toEqual([]);
-    // ties keep the factory's order: 4 and 5 share a severity, 5 ranked first
-    const tied = [ws(5, { severity: "high" }), ws(4, { severity: "high" }), ws(6, { severity: "critical" })];
-    expect(narrow(tied, { ...all, sort: "severity" }).map((w) => w.issue)).toEqual([6, 5, 4]);
+    // the types keep their order whatever the sort (blockers first: the owner, 20 Dec); each sort orders within them
+    expect(ids({ sort: "size" })).toEqual([2, 1, 3, 4]);
+    expect(ids({ type: "code-health", size: "large" })).toEqual([]);
+    // ties keep the factory's order: 5 ranked before 4
+    const bugs = [ws(5, { type: "everyday-bug" }), ws(4, { type: "everyday-bug" }), ws(6, { type: "everyday-bug", size: "small" })];
+    expect(narrow(bugs, { ...all, sort: "size" }).map((w) => w.issue)).toEqual([6, 5, 4]);
     expect(list.map((w) => w.issue)).toEqual([1, 2, 3, 4]); // the factory's list isn't reordered
   });
 
@@ -296,10 +293,10 @@ describe("BacklogPage", () => {
   });
 
   it("says plainly how many block the release, and the stage and where it comes from", () => {
-    const ws = [{ release: "blocks" }, { release: "blocks", severity: "high" }, { severity: "low" }, {}] as Workstream[];
+    const ws = [{ release: "blocks", type: "blocker" }, { release: "blocks", type: "security" }, { type: "on-request" }, { type: "not-proven" }] as Workstream[];
     expect(blockerLine(ws)).toBe("2 release blockers · 2 others, not blocking");
     expect(blockerLine([{ release: "blocks" }] as Workstream[])).toBe("1 release blocker · 0 others, not blocking");
-    expect(ws.map(groupOf)).toEqual(["Release blockers", "Release blockers", "Low, not blocking", "No severity yet, not blocking"]);
+    expect(ws.map(groupOf)).toEqual(["Blockers", "Security", "On request", "Not proven: needs a check"]);
     expect(stageLine({ stage: "beta", from: "RELEASE.md" })).toBe("Stage: Beta, from the approved RELEASE.md");
     expect(stageLine({ stage: "mvp", from: "setting", state: "none", waiting: true })).toBe(
       "Stage: MVP, from your setting (no approved RELEASE.md on main; its card is waiting for you)",
@@ -307,31 +304,27 @@ describe("BacklogPage", () => {
     expect(stageLine({ error: "main couldn't be read" })).toBe("Stage unknown: main couldn't be read");
     // Astra, package 3 recheck #13: no contract and no triage with the setting since: the stage isn't claimed
     expect(stageLine({ state: "none" })).toBe("Stage: known after the next triage (no approved RELEASE.md on main)");
-    // Astra, package 3 #8: not yet judged for the stage is neither a blocker nor "not blocking"
-    const moved = [{ release: "blocks" }, { pending: true, severity: "high" }, { release: "unknown" }, { severity: "low" }] as Workstream[];
-    expect(blockerLine(moved)).toBe("1 release blocker · 1 other, not blocking · 2 not yet judged for this stage");
-    expect(moved.map(groupOf)).toEqual(["Release blockers", "Not yet judged for this stage", "Not yet judged for this stage", "Low, not blocking"]);
-    expect(narrow([...moved].reverse().map((w, i) => ({ ...w, issue: i + 1 })), { q: "", side: ANY, category: ANY, severity: ANY, size: ANY, blocks: false, sort: "items" }).map((w) => w.issue)).toEqual([4, 2, 3, 1]);
+    // not sorted, or judged for another stage, is neither a blocker nor "not blocking"
+    const moved = [{ release: "blocks", type: "", pending: true }, { pending: true, type: "everyday-bug" }, {}, { type: "everyday-bug" }] as Workstream[];
+    expect(blockerLine(moved)).toBe("1 release blocker · 1 other, not blocking · 2 not sorted yet");
+    expect(moved.map(groupOf)).toEqual(["Blockers", "Not sorted yet", "Not sorted yet", "Everyday bugs"]);
   });
 
-  it("shows what would block only on an unproven guess apart, to check first", () => {
-    const ws = [{ issue: 1, severity: "low" }, { issue: 2, release: "blocks", check_first: true, items: 9 }, { issue: 3, release: "blocks", items: 1 }] as Workstream[];
-    expect(blockerLine(ws)).toBe("1 release blocker · 1 to check first (might block) · 1 other, not blocking");
-    expect(ws.map(groupOf)).toEqual(["Low, not blocking", "Check first: might block, not proven", "Release blockers"]);
-    const v = { q: "", side: ANY, category: ANY, severity: ANY, size: ANY, blocks: true, sort: "items" };
+  it("shows what is only suspected apart, right after the blockers", () => {
+    const ws = [{ issue: 1, type: "on-request" }, { issue: 2, type: "suspected", items: 9 }, { issue: 3, type: "blocker", release: "blocks", items: 1 }] as Workstream[];
+    expect(blockerLine(ws)).toBe("1 release blocker · 1 suspected, to check first · 1 other, not blocking");
+    const v = { ...all, blocks: true, sort: "items" };
     expect(narrow(ws, v).map((w) => w.issue)).toEqual([3, 2]);
     expect(narrow(ws, { ...v, blocks: false }).map((w) => w.issue)).toEqual([3, 2, 1]);
   });
 
-  it("leads with the release blockers, groups the rest by severity and tags a best guess", async () => {
+  it("leads with the blockers and heads each type", async () => {
     renderPage();
     const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
-    expect(await within(app).findByText("1 release blocker · 1 other, not blocking")).toBeInTheDocument();
+    expect(await within(app).findByText("1 release blocker · 1 suspected, to check first · 0 others, not blocking")).toBeInTheDocument();
     expect(within(app).getByText("Stage: MVP, from the approved RELEASE.md")).toBeInTheDocument();
     const headings = within(app).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(headings).toEqual(["Release blockers (1)", "High, not blocking (1)"]);
-    expect(within(app).getByText("Best guess")).toHaveAttribute("title", "severity guessed: no reproduction");
-    expect(within(app).getByText("Best guess: severity guessed: no reproduction")).toBeInTheDocument();
+    expect(headings).toEqual(["Blockers (1)", "Suspected blockers and security items: check first (1)"]);
   });
 
   it("keeps the release blockers first and headed under another sort", async () => {
@@ -339,7 +332,7 @@ describe("BacklogPage", () => {
     renderPage();
     const app = await screen.findByRole("region", { name: `Backlog of ${REPO}` });
     await within(app).findByText("Phone layout works");
-    expect(within(app).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Release blockers (1)", "Not blocking (1)"]);
+    expect(within(app).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Blockers (1)", "Suspected blockers and security items: check first (1)"]);
   });
 
   it("moves the stage only after it is confirmed, and says the stage changes only once approved and merged", async () => {
@@ -361,7 +354,7 @@ describe("BacklogPage", () => {
   });
 
   it("ignores a saved filter the page no longer offers", async () => {
-    localStorage.setItem("devmesh.backlog.view", JSON.stringify({ category: "retired", severity: 7, sort: "constructor" }));
+    localStorage.setItem("devmesh.backlog.view", JSON.stringify({ category: "function", type: "retired", sort: "severity" }));
     renderPage();
     expect(await screen.findByText("Phone layout works")).toBeInTheDocument();
     expect(screen.getByText("Search finds archived records")).toBeInTheDocument();
